@@ -1,14 +1,18 @@
+using Highland.Domain;
+using Highland.Storage;
 using Npgsql;
 
 namespace Highland;
 
-public sealed class Database(IConfiguration configuration) : BackgroundService
+public sealed class Database(IConfiguration configuration, Policy policy) : BackgroundService
 {
     private readonly NpgsqlDataSource? source = Configure(configuration);
     private volatile bool migrated;
 
     public NpgsqlDataSource Source => source ?? throw new InvalidOperationException("database_unconfigured");
     public bool Initialized => migrated;
+    public async Task<TenantSession> OpenAsync(Caller caller, CancellationToken ct) =>
+        new(await Source.OpenConnectionAsync(ct), caller, policy.Year);
 
     private static NpgsqlDataSource? Configure(IConfiguration config)
     {
@@ -90,6 +94,9 @@ public sealed class Database(IConfiguration configuration) : BackgroundService
         await using var cmd = Source.CreateCommand("""
             SELECT EXISTS (SELECT FROM tenants WHERE tenant = @tenant)
                 AND to_regclass('access_tokens') IS NOT NULL
+                AND to_regclass('routed_members') IS NOT NULL
+                AND to_regclass('outcomes') IS NOT NULL
+                AND to_regclass('ingest_runs') IS NOT NULL
             """);
         cmd.Parameters.AddWithValue("tenant", Access.Tenant);
         return await cmd.ExecuteScalarAsync(ct) is true;
