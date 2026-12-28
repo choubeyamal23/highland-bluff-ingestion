@@ -7,7 +7,7 @@ using System.Text.Json.Serialization;
 namespace Highland.Domain;
 
 public enum Consent { Unknown, Granted, Revoked }
-public enum Enrollment { Active, Pending, Deceased }
+public enum Enrollment { Active, Pending, Deceased, Disenrolled }
 public enum Disposition { NoAnswer, Reached, Voicemail, WrongNumber, OptOut, ReportedDeceased }
 
 public sealed record Contact(DateTimeOffset At, Disposition Outcome);
@@ -30,7 +30,8 @@ public sealed record MemberFact(
     Consent? Consent,
     Enrollment? Enrollment,
     bool InvalidRiskTier = false,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? StopMatchKey = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? StopMatchKey = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string[]? ClosedGaps = null);
 
 public sealed record ClaimFact(
     string MemberId,

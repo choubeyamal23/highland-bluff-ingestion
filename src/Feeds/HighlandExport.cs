@@ -9,6 +9,7 @@ public sealed class InvalidFeed(string reason) : Exception(reason);
 public static class HighlandExport
 {
     public const string Members = "members";
+    public const string MembersV2 = "members_v2";
     public const string Claims = "claims";
     public const string Metadata = "metadata";
     public const int PageSize = 50;
@@ -27,24 +28,6 @@ public static class HighlandExport
     public static MemberFact Member(JsonElement row, DateOnly snapshot)
     {
         var id = MemberId(row) ?? throw new InvalidFeed("invalid_member_id");
-        var year = Number(row, "birth_year");
-        if (year < snapshot.Year - 125 || year > snapshot.Year)
-            throw new InvalidFeed("invalid_birth_year");
-        int? tier = null;
-        var invalidTier = false;
-        if (row.TryGetProperty("risk_tier", out var risk) && risk.ValueKind != JsonValueKind.Null)
-        {
-            if (risk.ValueKind == JsonValueKind.Number && risk.TryGetInt32(out var number))
-                tier = number;
-            else
-                invalidTier = true;
-        }
-        var language = Text(row, "preferred_language");
-        if (language is not null)
-            language = Canonical.Language(language) ?? throw new InvalidFeed("invalid_language");
-        var sex = Text(row, "sex")?.ToUpperInvariant();
-        if (sex is not (null or "M" or "F" or "X" or "U"))
-            throw new InvalidFeed("invalid_sex");
         Consent? consent = Text(row, "outreach_consent")?.ToLowerInvariant() switch
         {
             "unknown" => Consent.Unknown, "granted" => Consent.Granted, "revoked" => Consent.Revoked,
@@ -55,27 +38,54 @@ public static class HighlandExport
             "active" => Enrollment.Active, "pending" => Enrollment.Pending, "deceased" => Enrollment.Deceased,
             null => null, _ => throw new InvalidFeed("invalid_enrollment")
         };
-        var contactTime = Text(row, "last_contact_at");
-        var outcome = Text(row, "last_contact_outcome");
-        Contact? contact = null;
-        if (contactTime is not null || outcome is not null)
-        {
-            var time = Canonical.Instant(contactTime) ?? throw new InvalidFeed("invalid_contact_time");
-            contact = new(time, Outcome(outcome) ?? throw new InvalidFeed("invalid_contact_outcome"));
-        }
-
         // This export has no general update instant. Contact time dates only the outcome.
         var effective = new DateTimeOffset(snapshot.ToDateTime(TimeOnly.MinValue, DateTimeKind.Utc));
-        return new(id, snapshot, effective, Text(row, "first_name"), Text(row, "last_name"), sex,
+        return Profile(row, id, effective, Text(row, "first_name"), Text(row, "last_name"),
+            Text(row, "preferred_language"), row, "risk_tier", Gaps(row),
+            ReadContact(Text(row, "last_contact_at"), Text(row, "last_contact_outcome")), consent, enrollment);
+    }
+
+    internal static MemberFact Profile(JsonElement row, string id, DateTimeOffset effective, string? first,
+        string? last, string? language, JsonElement? riskContainer, string riskField, string[] gaps,
+        Contact? contact, Consent? consent, Enrollment? enrollment)
+    {
+        var snapshot = DateOnly.FromDateTime(effective.UtcDateTime);
+        var year = Number(row, "birth_year");
+        if (year < snapshot.Year - 125 || year > snapshot.Year)
+            throw new InvalidFeed("invalid_birth_year");
+        int? tier = null;
+        var invalidTier = false;
+        if (riskContainer is { } container && container.TryGetProperty(riskField, out var risk)
+            && risk.ValueKind != JsonValueKind.Null)
+        {
+            if (risk.ValueKind == JsonValueKind.Number && risk.TryGetInt32(out var number))
+                tier = number;
+            else
+                invalidTier = true;
+        }
+        if (language is not null)
+            language = Canonical.Language(language) ?? throw new InvalidFeed("invalid_language");
+        var sex = Text(row, "sex")?.ToUpperInvariant();
+        if (sex is not (null or "M" or "F" or "X" or "U"))
+            throw new InvalidFeed("invalid_sex");
+        return new(id, snapshot, effective, first, last, sex,
             year, Phone(row), language, Text(row, "care_manager"), tier,
-            Gaps(row), contact, consent, enrollment, invalidTier);
+            gaps, contact, consent, enrollment, invalidTier);
+    }
+
+    internal static Contact? ReadContact(string? time, string? outcome)
+    {
+        if (time is null && outcome is null)
+            return null;
+        return new(Canonical.Instant(time) ?? throw new InvalidFeed("invalid_contact_time"),
+            Outcome(outcome) ?? throw new InvalidFeed("invalid_contact_outcome"));
     }
 
     public static Disposition? Outcome(string? text) => text?.Trim().ToLowerInvariant() switch
     {
         "reached" => Disposition.Reached,
         "no_answer" => Disposition.NoAnswer,
-        "voicemail" => Disposition.Voicemail,
+        "voicemail" or "left_voicemail" => Disposition.Voicemail,
         "wrong_number" => Disposition.WrongNumber,
         "opt_out" => Disposition.OptOut,
         "reported_deceased" => Disposition.ReportedDeceased,
@@ -97,8 +107,8 @@ public static class HighlandExport
         return new(id, code, service, received, claimId, reversed);
     }
 
-    public static string? MemberId(JsonElement row) =>
-        row.ValueKind == JsonValueKind.Object && row.TryGetProperty("mbr_id", out var id)
+    public static string? MemberId(JsonElement row, string key = "mbr_id") =>
+        row.ValueKind == JsonValueKind.Object && row.TryGetProperty(key, out var id)
             && id.ValueKind == JsonValueKind.String ? Canonical.Id(id.GetString()) : null;
 
     private static string? OptionalId(JsonElement row, string name) =>
