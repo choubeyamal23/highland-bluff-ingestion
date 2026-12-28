@@ -89,8 +89,7 @@ public sealed class Projection(Policy policy)
             """, r => new OutcomeFact(r.GetString(0), new(r.GetFieldValue<DateTimeOffset>(1),
                 Enum.Parse<Disposition>(r.GetString(2))), r.IsDBNull(3) ? null : r.GetString(3)), ct));
         var choices = await session.QueryAsync("""
-            SELECT DISTINCT ON (left_id, right_id) left_id, right_id, linked FROM identity_decisions
-            WHERE tenant = @tenant ORDER BY left_id, right_id, sequence DESC
+            SELECT left_id, right_id, linked FROM current_identity WHERE tenant = @tenant
             """, r => (Pair: new Pair(r.GetString(0), r.GetString(1)), Linked: r.GetBoolean(2)), ct);
         foreach (var choice in choices)
             data.Decisions[choice.Pair] = choice.Linked;

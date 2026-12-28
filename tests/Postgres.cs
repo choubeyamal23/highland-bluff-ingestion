@@ -79,6 +79,7 @@ public sealed class Postgres : IAsyncLifetime
 public sealed class TestService(NpgsqlConnectionStringBuilder settings) : IAsyncDisposable
 {
     private readonly string secret = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
+    private readonly string leadSecret = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
     private WebApplication app = null!;
     public HttpClient Client { get; private set; } = null!;
     public NpgsqlDataSource Source { get; } = NpgsqlDataSource.Create(settings.ConnectionString);
@@ -88,7 +89,8 @@ public sealed class TestService(NpgsqlConnectionStringBuilder settings) : IAsync
     {
         app = ApiHost.Build([
             $"--PGHOST={settings.Host}", $"--PGPORT={settings.Port}", $"--PGDATABASE={settings.Database}",
-            $"--PGUSER={settings.Username}", $"--PGPASSWORD={settings.Password}", $"--HIGHLAND_API_KEY={secret}"
+            $"--PGUSER={settings.Username}", $"--PGPASSWORD={settings.Password}", $"--HIGHLAND_API_KEY={secret}",
+            $"--HIGHLAND_MATEO_KEY={leadSecret}"
         ]);
         app.Urls.Clear();
         app.Urls.Add("http://127.0.0.1:0");
@@ -104,10 +106,10 @@ public sealed class TestService(NpgsqlConnectionStringBuilder settings) : IAsync
         }
     }
 
-    public async Task AuthorizeAsync()
+    public async Task AuthorizeAsync(bool lead = false)
     {
         using var request = new HttpRequestMessage(HttpMethod.Post, "/auth/token");
-        request.Headers.Authorization = new("Bearer", secret);
+        request.Headers.Authorization = new("Bearer", lead ? leadSecret : secret);
         using var result = await Client.SendAsync(request);
         result.EnsureSuccessStatusCode();
         var json = await result.Content.ReadFromJsonAsync<JsonElement>();

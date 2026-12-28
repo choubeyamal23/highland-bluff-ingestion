@@ -78,6 +78,7 @@ public static class ApiHost
         app.MapMembers();
         app.MapOutcomes();
         app.MapCoverage();
+        app.MapReviews();
         app.MapPost("/ingest", async (IngestRequest? request, HttpContext context, FixtureFeed feed,
             Ingestion ingestion, CancellationToken ct) =>
         {
