@@ -19,8 +19,7 @@ public sealed class MemberMerge
 
     public (string First, string Last, int Year, string Phone)? Identity(Policy policy)
     {
-        if (Field("first_name", f => f.FirstName) is not { } first
-            || Field("last_name", f => f.LastName) is not { } last
+        if (FirstName is not { } first || LastName is not { } last
             || Field("birth_year", f => f.BirthYear) is not { } year
             || Canonical.Phone(Phone()) is not { } phone)
             return null;
@@ -28,6 +27,8 @@ public sealed class MemberMerge
     }
 
     public string? Sex => Field("sex", f => f.Sex);
+    public string? FirstName => Field("first_name", f => f.FirstName);
+    public string? LastName => Field("last_name", f => f.LastName);
 
     private string? Phone()
     {
@@ -119,7 +120,7 @@ public sealed class MemberMerge
             if (!approvals.Contains(basis))
                 holds.Add("safety_confirmation");
         }
-        return new(aliases[0], aliases, Field("first_name", f => f.FirstName), Field("last_name", f => f.LastName),
+        return new(aliases[0], aliases, FirstName, LastName,
             Sex, Field("birth_year", f => f.BirthYear), phone, Field("preferred_language", f => f.PreferredLanguage),
             Field("care_manager", f => f.CareManager), Field("risk_tier", f => f.RiskTier), consent, enrollment,
             last?.Contact, wrongNumber, gaps, [.. holds], [.. reviews], possibleMatches, basis, new(sources));

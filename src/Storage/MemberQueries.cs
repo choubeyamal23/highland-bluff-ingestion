@@ -34,10 +34,14 @@ public static class MemberQueries
         var prefix = term.ToUpperInvariant().Replace("\\", "\\\\").Replace("%", "\\%").Replace("_", "\\_") + "%";
         return session.QueryAsync(Select + """
             AND (@after::text IS NULL OR m.member_id > @after)
-            AND (m.first_key LIKE @prefix OR m.last_key LIKE @prefix
-                OR (m.first_key || ' ' || m.last_key) LIKE @prefix OR m.phone_key = @phone
-                OR m.member_id IN (SELECT member_id FROM aliases
-                    WHERE tenant = @tenant AND measure_year = @year AND source_id LIKE @prefix))
+            AND m.member_id IN (
+                SELECT member_id FROM members WHERE tenant = @tenant AND measure_year = @year
+                    AND (first_key LIKE @prefix OR last_key LIKE @prefix
+                        OR (first_key || ' ' || last_key) LIKE @prefix OR phone_key = @phone)
+                UNION
+                SELECT member_id FROM aliases WHERE tenant = @tenant AND measure_year = @year
+                    AND (source_id LIKE @prefix OR first_key LIKE @prefix OR last_key LIKE @prefix
+                        OR (first_key || ' ' || last_key) LIKE @prefix))
             ORDER BY m.member_id ASC LIMIT @take
             """, Read, ct, ("after", after), ("prefix", prefix), ("phone", Canonical.Phone(term)), ("take", take));
     }

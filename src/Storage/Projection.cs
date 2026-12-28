@@ -40,9 +40,16 @@ public sealed class Projection(Policy policy)
         var retired = prior.Keys.Except(members.Select(m => m.MemberId)).ToArray();
         var changed = members.Select(m => (Member: m, Hash: Canonical.Fingerprint(m)))
             .Where(p => p.Hash != prior.GetValueOrDefault(p.Member.MemberId)).ToArray();
-        if (retired.Length == 0 && changed.Length == 0)
-            return 0;
+        if (retired.Length > 0 || changed.Length > 0)
+            await SaveAsync(session, retired, changed, ct);
+        // A non-winning alias name can change without altering the golden display fields.
+        await IndexNamesAsync(session, data.Members, ct);
+        return retired.Length + changed.Length;
+    }
 
+    private static async Task SaveAsync(TenantSession session, string[] retired,
+        (MemberState Member, string Hash)[] changed, CancellationToken ct)
+    {
         await session.ExecuteAsync("""
             DELETE FROM members WHERE tenant = @tenant AND measure_year = @year AND member_id = ANY(@retired);
             DELETE FROM aliases WHERE tenant = @tenant AND measure_year = @year AND member_id = ANY(@changed);
@@ -68,7 +75,22 @@ public sealed class Projection(Policy policy)
         }).ToArray();
         await session.ExecuteAsync(Save, ct, ("records", JsonSerializer.Serialize(updates)),
             ("versions", updates.Select(u => u.version).ToArray()));
-        return retired.Length + changed.Length;
+    }
+
+    private static Task IndexNamesAsync(TenantSession session, IEnumerable<MemberFact> facts, CancellationToken ct)
+    {
+        var names = facts.GroupBy(f => f.MemberId).Select(g =>
+        {
+            var profile = new MemberMerge(g);
+            return new { id = g.Key, first_key = profile.FirstName?.ToUpperInvariant(),
+                last_key = profile.LastName?.ToUpperInvariant() };
+        });
+        return session.ExecuteAsync("""
+            UPDATE aliases a SET first_key = n.first_key, last_key = n.last_key
+            FROM jsonb_to_recordset(@names::jsonb) AS n(id text, first_key text, last_key text)
+            WHERE a.tenant = @tenant AND a.measure_year = @year AND a.source_id = n.id
+                AND (a.first_key, a.last_key) IS DISTINCT FROM (n.first_key, n.last_key)
+            """, ct, ("names", JsonSerializer.Serialize(names)));
     }
 
     private static async Task<RecordSet> LoadAsync(TenantSession session, CancellationToken ct)

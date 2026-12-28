@@ -100,6 +100,63 @@ public sealed partial class ServiceTests
     }
 
     [Fact]
+    public async Task All_linked_source_names_find_their_golden_record_once()
+    {
+        await using var app = await pg.CreateAsync();
+        await app.AuthorizeAsync();
+        await PostAsync(app.Client, "/ingest", new { });
+        await using var cmd = app.Source.CreateCommand("""
+            SELECT e.body->>'FirstName', e.body->>'LastName', a.member_id
+            FROM evidence e JOIN aliases a USING (tenant, source_id)
+            WHERE e.feed = 'members' AND EXISTS (SELECT 1 FROM aliases b WHERE b.tenant = a.tenant
+                AND b.measure_year = a.measure_year AND b.member_id = a.member_id AND b.source_id <> a.source_id)
+            """);
+        await using var reader = await cmd.ExecuteReaderAsync();
+        var variants = 0;
+        while (await reader.ReadAsync())
+        {
+            var term = reader.GetString(0) + " " + reader.GetString(1);
+            var search = await PostAsync(app.Client, "/members/search", new { term });
+            Assert.Equal(1, search.GetProperty("items").EnumerateArray().Count(m => Id(m) == reader.GetString(2)));
+            variants++;
+        }
+        Assert.Equal(6, variants);
+    }
+
+    [Fact]
+    public async Task Alias_search_follows_separation_and_only_the_current_phone_is_searchable()
+    {
+        await using var app = await pg.CreateAsync();
+        await app.AuthorizeAsync();
+        var a = Original with { FirstName = "Robert" };
+        var b = Original with { FirstName = "Bob", MemberId = "TEST-B" };
+        await SeedAsync(app, a, b);
+        async Task<string[]> Matches(string term)
+        {
+            var search = await PostAsync(app.Client, "/members/search", new { term });
+            return search.GetProperty("items").EnumerateArray().Select(Id).ToArray();
+        }
+        Assert.Equal(["TEST-A"], await Matches("Bob Test"));
+        Assert.Equal(["TEST-A"], await Matches("robert test"));
+        Assert.Equal(["TEST-A"], await Matches("Test"));
+        var before = await PostAsync(app.Client, "/members/lookup", new { member_id = a.MemberId });
+        var version = before.GetProperty("version_id");
+        await PostAsync(app.Client, "/admin/identity", new
+        {
+            member_id = a.MemberId, other_id = b.MemberId, version_id = version, other_version_id = version,
+            decision = "separate"
+        });
+        await SeedAsync(app, a with { EffectiveAt = At.AddDays(1), FirstName = "Updated", Phone = "2025550101" });
+        Assert.Equal(["TEST-B"], await Matches("Bob Test"));
+        Assert.Empty(await Matches("Robert Test"));
+        Assert.Equal(["TEST-A"], await Matches("Updated"));
+        Assert.Equal(["TEST-B"], await Matches("2025550100"));
+        using var other = await app.SecondTenantAsync();
+        var hidden = await PostAsync(other, "/members/search", new { term = "Bob Test" });
+        Assert.Equal(0, hidden.GetProperty("items").GetArrayLength());
+    }
+
+    [Fact]
     public async Task Effective_coverage_routes_only_that_member_and_refuses_alias_overlaps()
     {
         await using var app = await pg.CreateAsync();

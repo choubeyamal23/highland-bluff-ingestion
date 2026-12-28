@@ -60,7 +60,7 @@ With .NET 10 SDK and Docker running, `dotnet test .\Highland.slnx -c Release` ru
 | `POST /ingest` | `{}` loads the bundled snapshot and claims; `{"page":2}` replays one member page after a complete run. Busy writers return 409. Partial or failed input returns 422 with safe codes. |
 | `GET /admin/status` | Last 20 runs, run count, source vs golden counts, queue counts, active quarantine, most recent historical error. `changed` counts projected updates and retired records, not input rows. |
 | `POST /members/lookup` | `member_id` accepts any current alias. Returns the golden ID, aliases, version, gap state, assignment and contact flags. |
-| `POST /members/search` | `term`: ID/name prefix or exact normalized phone. Optional `limit`, `after`. |
+| `POST /members/search` | `term`: ID or name prefix (including current alias names), or exact current normalized phone. One result per golden record. Optional `limit`, `after`. |
 | `GET /managers` | Current routing groups and listed counts. |
 | `POST /worklist` | `{}` for all, or `care_manager`, `language`, `unassigned`, `limit`, `after`. Filter before paging. Sort by distinct reconciled open gap count descending, then golden ID ascending in byte order. |
 | `POST /precontact` | `member_id`, optional `version_id`. Re-reads committed state; only `allowed:true` returns a phone. A stale version, hold, missing permission, unusable phone or failed request is not approval. |
