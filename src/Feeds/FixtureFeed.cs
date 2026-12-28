@@ -15,8 +15,30 @@ public sealed record Snapshot(DateOnly Date, int Pages, List<Evidence> Facts, Li
     public bool PublicFixture => BundleDigest == "2F2C4D97E0548D2A63BB471975B0AF53B7B87FBB5123E3DFBEA258E63987A3A4";
 }
 
-public sealed class FixtureFeed(string directory)
+public interface IExportTransport
 {
+    Task<byte[]> ReadAsync(string feed, int page, CancellationToken ct);
+}
+
+internal sealed class FileExportTransport(string directory) : IExportTransport
+{
+    public Task<byte[]> ReadAsync(string feed, int page, CancellationToken ct)
+    {
+        var name = feed switch
+        {
+            Metadata => "metadata.json",
+            Members when page > 0 => $"members_page_{page}.json",
+            Claims => "recent_claims.json",
+            _ => throw new InvalidFeed("unknown_resource")
+        };
+        return File.ReadAllBytesAsync(Path.Combine(directory, name), ct);
+    }
+}
+
+public sealed class FixtureFeed(IExportTransport transport)
+{
+    public FixtureFeed(string directory) : this(new FileExportTransport(directory)) { }
+
     private const int MaxPages = 10_000;
 
     public async Task<Snapshot> ReadAsync(CancellationToken ct)
@@ -29,22 +51,22 @@ public sealed class FixtureFeed(string directory)
         var page = 0;
         byte[] bytes = [];
         using var digest = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-        async Task<byte[]> ReadFileAsync(string name)
+        async Task<byte[]> ReadResourceAsync()
         {
-            var content = await File.ReadAllBytesAsync(Path.Combine(directory, name), ct);
+            var content = await transport.ReadAsync(feed, page, ct);
             digest.AppendData(content);
             return content;
         }
         try
         {
-            bytes = await ReadFileAsync("metadata.json");
+            bytes = await ReadResourceAsync();
             using var dictionary = Parse(bytes);
             CheckDictionary(dictionary.RootElement);
             feed = Members;
             for (page = 1; page <= pages; page++)
             {
                 bytes = [];
-                bytes = await ReadFileAsync($"members_page_{page}.json");
+                bytes = await ReadResourceAsync();
                 using var document = Parse(bytes);
                 var root = document.RootElement;
                 var data = Data(root);
@@ -64,7 +86,7 @@ public sealed class FixtureFeed(string directory)
             feed = Claims;
             page = 1;
             bytes = [];
-            bytes = await ReadFileAsync("recent_claims.json");
+            bytes = await ReadResourceAsync();
             using var claims = Parse(bytes);
             ReadRows(Data(claims.RootElement), page, feed, snapshot, facts, rejections);
         }
@@ -78,7 +100,8 @@ public sealed class FixtureFeed(string directory)
             };
             rejections.Add(new(feed, page, 0, null, reason, bytes));
         }
-        return new(snapshot, pages, facts, rejections, Convert.ToHexString(digest.GetHashAndReset()));
+        var bundle = transport is FileExportTransport ? Convert.ToHexString(digest.GetHashAndReset()) : null;
+        return new(snapshot, pages, facts, rejections, bundle);
     }
 
     private static JsonDocument Parse(byte[] bytes) =>

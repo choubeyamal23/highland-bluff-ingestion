@@ -14,7 +14,7 @@ await ApiHost.Build(args).RunAsync();
 
 public static class ApiHost
 {
-    public static WebApplication Build(string[] args)
+    public static WebApplication Build(string[] args, IExportTransport? operatorSource = null)
     {
         var builder = WebApplication.CreateBuilder(new WebApplicationOptions
         {
@@ -36,7 +36,9 @@ public static class ApiHost
         builder.Services.AddHostedService(sp => sp.GetRequiredService<Database>());
         builder.Services.AddSingleton<Access>();
         builder.Services.AddSingleton(new Policy(builder.Configuration.GetRequiredSection("Policy").Get<PolicyOptions>()!));
-        builder.Services.AddSingleton(new FixtureFeed(Path.Combine(AppContext.BaseDirectory, "fixtures")));
+        var bundled = new FixtureFeed(Path.Combine(AppContext.BaseDirectory, "fixtures"));
+        builder.Services.AddSingleton(bundled);
+        builder.Services.AddKeyedSingleton("operator", operatorSource is null ? bundled : new FixtureFeed(operatorSource));
         builder.Services.AddSingleton<Projection>();
         builder.Services.AddSingleton<Ingestion>();
         builder.Services.AddSingleton<ServiceMetrics>();

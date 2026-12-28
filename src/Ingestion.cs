@@ -18,10 +18,10 @@ public sealed class Ingestion(Database database, Projection projection)
     public async Task<IngestReport> ImportAsync(Caller caller, Snapshot batch, int? page, CancellationToken ct)
     {
         await using var session = await database.OpenAsync(caller, ct);
-        return await ImportAsync(session, batch, page, ct);
+        return await ImportScopedAsync(session, batch, page, ct);
     }
 
-    internal async Task<IngestReport> ImportAsync(TenantSession session, Snapshot batch, int? page, CancellationToken ct)
+    internal async Task<IngestReport> ImportScopedAsync(TenantSession session, Snapshot batch, int? page, CancellationToken ct)
     {
         if (session.Caller.Actor == Access.Demo && !batch.PublicFixture)
             return new("rejected", "demo_fixtures_unavailable");

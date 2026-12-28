@@ -6,6 +6,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using Highland;
+using Highland.Feeds;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
@@ -48,7 +49,7 @@ public sealed class Postgres : IAsyncLifetime
         return output.Trim();
     }
 
-    public async Task<TestService> CreateAsync(bool demo = false)
+    public async Task<TestService> CreateAsync(bool demo = false, IExportTransport? operatorSource = null)
     {
         var settings = new NpgsqlConnectionStringBuilder
         {
@@ -73,13 +74,13 @@ public sealed class Postgres : IAsyncLifetime
             }
         }
         settings.Database = name;
-        var service = new TestService(settings) { DemoEnabled = demo };
+        var service = new TestService(settings, operatorSource) { DemoEnabled = demo };
         await service.StartAsync();
         return service;
     }
 }
 
-public sealed class TestService(NpgsqlConnectionStringBuilder settings) : IAsyncDisposable
+public sealed class TestService(NpgsqlConnectionStringBuilder settings, IExportTransport? operatorSource = null) : IAsyncDisposable
 {
     private readonly string secret = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
     private readonly string leadSecret = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
@@ -98,7 +99,7 @@ public sealed class TestService(NpgsqlConnectionStringBuilder settings) : IAsync
         ];
         if (measureYear.HasValue)
             args.Add($"--Policy:MeasureYear={measureYear}");
-        app = ApiHost.Build([.. args]);
+        app = ApiHost.Build([.. args], operatorSource);
         app.Urls.Clear();
         app.Urls.Add("http://127.0.0.1:0");
         await app.StartAsync();

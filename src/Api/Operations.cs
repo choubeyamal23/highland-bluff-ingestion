@@ -18,10 +18,11 @@ public static class Operations
         app.MapPost("/admin/provenance", Provenance);
     }
 
-    private static async Task<IResult> Import(IngestRequest? request, HttpContext context, FixtureFeed feed,
-        Ingestion ingestion, CancellationToken ct)
+    private static async Task<IResult> Import(IngestRequest? request, HttpContext context, FixtureFeed bundled,
+        [FromKeyedServices("operator")] FixtureFeed operatorFeed, Ingestion ingestion, CancellationToken ct)
     {
-        var report = await ingestion.ImportAsync(context.Store(), await feed.ReadAsync(ct), request?.Page, ct);
+        var feed = context.Store().Caller.Actor == Access.Demo ? bundled : operatorFeed;
+        var report = await ingestion.ImportScopedAsync(context.Store(), await feed.ReadAsync(ct), request?.Page, ct);
         var status = report.Status switch
         {
             "completed" => 200,

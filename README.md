@@ -81,6 +81,14 @@ With .NET 10 SDK and Docker running, `dotnet test .\Highland.slnx -c Release` ru
 
 **Identity invariant:** every adapter must pass source IDs, including claim keys, through `Canonical.Id` before hashing or matching. [The v1 overlap test](tests/IngestionTests.cs) imports raw paged JSON without demographic match keys: 50 golden records stay 50 after a padded/mixed-case update and claim, then become 52 for two genuine additions. Exact page and full replays preserve versions. New formats should map to the same canonical facts; this implementation assumes no unreleased schema.
 
+### Upstream HTTP policy (mocked vendor)
+
+Railway and normal local startup still read files. No live source or vendor credential was supplied. The [HTTP transport](src/Feeds/HttpExportTransport.cs) is injectable **in application code only**, via `ApiHost.Build(args, operatorSource)` with a trusted, operator-owned HTTPS `HttpClient`. There is no HTTP endpoint, URL parameter or environment switch for choosing a source. Demo sessions always read the checksum-pinned bundled files. The [same traversal](src/Feeds/FixtureFeed.cs) validates the dictionary and pages, constructs only the documented resources and never follows a supplied URL.
+
+All HTTP readers share a process-wide budget: one request in flight, at least 200 ms between attempts, including metadata, pages, claims and retries. A 429 pauses the shared queue. `Retry-After` accepts seconds or an HTTP date. Delays over 30 seconds defer the import rather than retry early. Without a header, retries wait 250/500/1,000 ms plus 0-150 ms jitter. Each GET has a 15-second attempt deadline and 4 MiB response cap. Retry 408/429, 500/502/503/504 and transient connection failures up to three times; stop on permanent errors or caller cancellation. Terminal source failures reach the same failed-run and quarantine path without storing error bodies.
+
+Run `dotnet test .\Highland.slnx -c Release --filter "FullyQualifiedName~Upstream"` with Docker. The [mock handler tests](tests/UpstreamTests.cs) serve the five exports in memory through the real import endpoint and PostgreSQL. They exercise a throttled middle page, both header formats, concurrent pacing, cancellation, bounded failure, recovery and unchanged replay. This is not a live vendor integration or a distributed limit.
+
 ## API contract
 
 `GET /`, `/health`, `/ready`, Swagger assets and the OpenAPI spec, the optional sandbox entry point and the operator key exchange are public routes. Everything else requires a session bearer. JSON uses snake case. **No query strings or identifiers in paths.** Use a JSON object for data POSTs. Invalid bodies return 400, bad/expired sessions 401, unauthorized safety decisions 403, absent or out-of-scope resources 404, conflicts 409. Responses are non-cacheable.
@@ -132,7 +140,7 @@ Source: Colleen's kickoff discussion. The export dictionary describes fields, no
 
 ## Data issues, assumptions and limits
 
-- [The supplied dictionary](fixtures/metadata.json) describes v1, 50-row page traversal, bearer authentication and a 5 requests/second vendor limit. The `.example` host is not live. No source token or network fetch is needed. The adapter verifies the version, paging contract and field names. Sharing that budget across feeds is a kickoff assumption; a real client must honor `Retry-After`. The separate local bootstrap limiter is 10 exchanges per 10 seconds.
+- [The supplied dictionary](fixtures/metadata.json) describes v1, 50-row page traversal, bearer authentication and a 5 requests/second vendor limit. The `.example` host is not live. No source token or network fetch is needed. The adapter verifies the version, paging contract and field names. Sharing that budget across feeds is a kickoff assumption, implemented in the HTTP transport. The separate inbound bootstrap limiter is 10 exchanges per 10 seconds.
 - The [three](fixtures/members_page_1.json) [member](fixtures/members_page_2.json) [pages](fixtures/members_page_3.json) contain 50, 50, 15 rows dated 2026-12-21 and 115 distinct IDs. Thirty phones are shared across 74 IDs; even phone plus year is not unique. Three pairs have a matching configured name family, exact folded surname, birth year and normalized phone. Only unique compatible pairs link automatically. The ordinal minimum alias is the golden ID. Ambiguity holds affected candidates for review. Source facts and versioned links remain in PostgreSQL.
 - IDs are trimmed and uppercased at boundaries. Tenant, feed and canonical content identify a fact; normalized sets, equivalent UTC offsets and JSON ordering don't create changes. A committed `running` receipt precedes the atomic evidence, version, link and result transaction. On rollback, the receipt records a safe failure code when PostgreSQL is available; the next writer marks abandoned attempts `interrupted`.
 - A failed member-page chain preserves prior records and holds the affected feed. A bad row is quarantined with protected evidence and a safe code; a known alias limits the hold. Recover with a clean full import at least as recent as the rejection. Member recovery requires explicit consent and enrollment evidence, not just a familiar ID. Unmatched claims remain evidence, not guessed matches.
@@ -153,7 +161,7 @@ Source: Colleen's kickoff discussion. The export dictionary describes fields, no
 | Local Docker first import on Dec 28: snapshot age 663,340 s vs 0.228 s to persist it. | Ask the source for a fresher export. More workers cost compute but cannot fix upstream age. |
 | Local smoke: zero active dead letters and zero held records. A rise indicates broken data or safety uncertainty. | Quarantine, investigate and replay corrected evidence. Staff review and retained evidence cost time and storage; unrelated work continues. |
 | Measured read p95 vs 200 ms, below. | Inspect plans, bound page work and pool contention. Compact records and indexes trade write and disk cost for fewer reads. |
-| **Future vendor integration only:** rising 429 fraction or oldest queued page age. | Back off on throttling and honor `Retry-After`; pause producers at high water. Add fair worker capacity only if processing lags, trading compute and queue retention against freshness. |
+| **Proposed live telemetry:** rising upstream 429 fraction or oldest queued page age. | The HTTP reader already backs off on throttling. For a distributed queue, pause producers at high water and add fair worker capacity only if processing lags, trading compute and queue retention against freshness. |
 
 ## Local read benchmark
 
