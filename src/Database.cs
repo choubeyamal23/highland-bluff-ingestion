@@ -98,7 +98,8 @@ public sealed class Database(IConfiguration configuration, Policy policy) : Back
         // One active generation: a process must not serve an old projection after tenant-wide safety writes.
         cmd.CommandText = """
             INSERT INTO projection_policy (measure_year, fingerprint)
-            SELECT @year, @key WHERE NOT EXISTS (SELECT FROM member_versions WHERE measure_year <> @year)
+            SELECT @year, @key WHERE NOT EXISTS (SELECT FROM member_versions)
+                AND NOT EXISTS (SELECT FROM evidence) AND NOT EXISTS (SELECT FROM outcomes)
             ON CONFLICT DO NOTHING;
             SELECT EXISTS (SELECT FROM projection_policy WHERE measure_year = @year AND fingerprint = @key)
             """;

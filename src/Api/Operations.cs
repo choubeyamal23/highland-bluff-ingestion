@@ -65,6 +65,7 @@ public static class Operations
         if (Canonical.Id(request.MemberId) is not { } id)
             return Results.BadRequest(new { error = "invalid_member_id" });
         var session = context.Store();
+        await using var snapshot = await session.ReadSnapshotAsync(ct);
         var current = await MemberQueries.FindAsync(session, id, ct);
         if (current is null)
             return Results.NotFound();
@@ -92,6 +93,7 @@ public static class Operations
             ORDER BY sequence DESC LIMIT 50
             """, r => new { Reference = r.GetGuid(0), Linked = r.GetBoolean(1), At = r.GetFieldValue<DateTimeOffset>(2) },
             ct, ("ids", member.Aliases));
+        await snapshot.CommitAsync(ct);
         return Results.Ok(new
         {
             current.VersionId, member.Aliases, member.PossibleMatches, FieldSources = member.Sources,

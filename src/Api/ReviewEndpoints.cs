@@ -63,7 +63,7 @@ public static class ReviewEndpoints
         var link = request.Decision == "link";
         var session = context.Store();
         await using var transaction = await session.BeginAsync(ct);
-        await session.LockAsync(true, ct);
+        await session.LockAsync(ct);
         var a = await MemberQueries.FindAsync(session, id, ct);
         var b = await MemberQueries.FindAsync(session, other, ct);
         if (a is null || b is null)
@@ -104,7 +104,7 @@ public static class ReviewEndpoints
             return Results.BadRequest(new { error = "invalid_review" });
         var session = context.Store();
         await using var transaction = await session.BeginAsync(ct);
-        await session.LockAsync(true, ct);
+        await session.LockAsync(ct);
         var member = await MemberQueries.FindAsync(session, id, ct);
         if (member is null)
             return Results.NotFound();
@@ -135,7 +135,7 @@ public static class ReviewEndpoints
             return Results.BadRequest(new { error = "invalid_review" });
         var session = context.Store();
         await using var transaction = await session.BeginAsync(ct);
-        await session.LockAsync(true, ct);
+        await session.LockAsync(ct);
         var row = await MemberQueries.FindAsync(session, id, ct);
         if (row is null)
             return Results.NotFound();

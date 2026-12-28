@@ -246,7 +246,7 @@ public sealed partial class ServiceTests
         await using (var session = await db.OpenAsync(new(Access.Tenant, "practice"), default))
         await using (var transaction = await session.BeginAsync(default))
         {
-            await session.LockAsync(true, default);
+            await session.LockAsync(default);
             using var busy = await app.Client.PostAsJsonAsync("/ingest", new { });
             Assert.Equal(HttpStatusCode.Conflict, busy.StatusCode);
             var blocked = await busy.Content.ReadFromJsonAsync<JsonElement>();

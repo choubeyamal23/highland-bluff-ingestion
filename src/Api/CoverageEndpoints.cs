@@ -22,7 +22,7 @@ public static class CoverageEndpoints
 
         var session = context.Store();
         await using var transaction = await session.BeginAsync(ct);
-        await session.LockAsync(true, ct);
+        await session.LockAsync(ct);
         var member = await MemberQueries.FindAsync(session, id, ct);
         if (member is null)
             return Results.NotFound();
@@ -48,6 +48,7 @@ public static class CoverageEndpoints
         if (Canonical.Id(request.MemberId) is not { } id)
             return Results.BadRequest(new { error = "invalid_member_id" });
         var session = context.Store();
+        await using var snapshot = await session.ReadSnapshotAsync(ct);
         var member = await MemberQueries.FindAsync(session, id, ct);
         if (member is null)
             return Results.NotFound();
@@ -59,6 +60,7 @@ public static class CoverageEndpoints
                 Reference = r.GetGuid(0), CareManager = r.GetString(1),
                 StartsAt = r.GetFieldValue<DateTimeOffset>(2), EndsAt = r.GetFieldValue<DateTimeOffset>(3)
             }, ct, ("ids", member.State.Aliases));
+        await snapshot.CommitAsync(ct);
         return Results.Ok(history);
     }
 }

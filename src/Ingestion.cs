@@ -1,6 +1,8 @@
+using System.Text.Json;
 using Highland.Domain;
 using Highland.Feeds;
 using Highland.Storage;
+using Npgsql;
 
 namespace Highland;
 
@@ -25,22 +27,48 @@ public sealed class Ingestion(Database database, Projection projection)
             return new("rejected", "demo_fixtures_unavailable");
         if (page is <= 0 || !batch.Incomplete && page > batch.Pages)
             return new("rejected", "invalid_page");
-        await using var transaction = await session.BeginAsync(ct);
-        if (!await session.LockAsync(false, ct))
+        if (!await session.TryLockImportAsync(ct))
             return new("rejected", "ingest_busy");
-        if (page.HasValue && await session.ScalarAsync("""
-            SELECT EXISTS (SELECT 1 FROM ingest_runs WHERE tenant = @tenant AND measure_year = @year
-                AND snapshot_date = @date AND requested_page IS NULL AND status = 'completed')
-            """, ct, ("date", batch.Date)) is not true)
-            return new("rejected", "full_snapshot_required");
-
         var run = Guid.NewGuid();
         DateOnly? date = batch.Date == default ? null : batch.Date;
-        await session.ExecuteAsync("""
-            INSERT INTO ingest_runs (tenant, run_id, measure_year, snapshot_date, requested_page, status)
-            VALUES (@tenant, @run, @year, @date, @page, 'running')
-            """, ct, ("run", run), ("date", date), ("page", page));
+        try
+        {
+            if (page.HasValue && await session.ScalarAsync("""
+                SELECT EXISTS (SELECT 1 FROM ingest_runs WHERE tenant = @tenant AND measure_year = @year
+                    AND snapshot_date = @date AND requested_page IS NULL AND status = 'completed')
+                """, ct, ("date", batch.Date)) is not true)
+                return new("rejected", "full_snapshot_required");
 
+            await session.ExecuteAsync("""
+                UPDATE ingest_runs SET status = 'failed', error_code = 'interrupted', finished_at = clock_timestamp()
+                WHERE tenant = @tenant AND status = 'running';
+                INSERT INTO ingest_runs (tenant, run_id, measure_year, snapshot_date, requested_page, status)
+                VALUES (@tenant, @run, @year, @date, @page, 'running')
+                """, ct, ("run", run), ("date", date), ("page", page));
+            return await ApplyAsync(session, run, batch, page, date, ct);
+        }
+        catch (Exception ex) when (ex is NpgsqlException or TimeoutException or InvalidOperationException
+            or JsonException or OperationCanceledException)
+        {
+            // ApplyAsync has rolled back. Don't overwrite a commit whose acknowledgment was lost.
+            using var finish = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            var code = ex is OperationCanceledException ? "interrupted" : "projection_failed";
+            await session.ExecuteAsync("""
+                UPDATE ingest_runs SET status = 'failed', error_code = @code, finished_at = clock_timestamp()
+                WHERE tenant = @tenant AND run_id = @run AND status = 'running'
+                """, finish.Token, ("run", run), ("code", code));
+            throw;
+        }
+        finally
+        {
+            await session.UnlockImportAsync();
+        }
+    }
+
+    private async Task<IngestReport> ApplyAsync(TenantSession session, Guid run, Snapshot batch,
+        int? page, DateOnly? date, CancellationToken ct)
+    {
+        await using var transaction = await session.BeginAsync(ct);
         bool Selected(string feed, int number) => page is null || feed == HighlandExport.Members && page == number;
         var rows = batch.Facts.Where(f => Selected(f.Feed, f.Page)).ToArray();
         var issues = batch.Rejections.ToArray();

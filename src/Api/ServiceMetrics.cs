@@ -59,7 +59,7 @@ public sealed class ServiceMetrics
             buffer.AppendLine(FormattableString.Invariant($"highland_source_age_seconds {age.TotalSeconds:F0}"));
         }
         var runs = root.GetProperty("runs");
-        if (runs.GetArrayLength() > 0)
+        if (runs.GetArrayLength() > 0 && runs[0].GetProperty("finished_at").ValueKind == JsonValueKind.String)
         {
             var duration = runs[0].GetProperty("finished_at").GetDateTimeOffset() - runs[0].GetProperty("started_at").GetDateTimeOffset();
             buffer.AppendLine(FormattableString.Invariant($"highland_last_ingest_transaction_seconds {duration.TotalSeconds:F6}"));

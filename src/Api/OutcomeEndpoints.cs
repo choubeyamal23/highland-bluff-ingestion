@@ -31,7 +31,7 @@ public static class OutcomeEndpoints
         var hash = Canonical.Fingerprint(new { id, outcome, occurred, request.VersionId });
         var session = context.Store();
         await using var transaction = await session.BeginAsync(ct);
-        await session.LockAsync(true, ct);
+        await session.LockAsync(ct);
         var existing = (await session.QueryAsync("""
             SELECT entry_id, fingerprint FROM outcomes WHERE tenant = @tenant AND idempotency_key = @key
             """, r => new { EntryId = r.GetGuid(0), Hash = r.GetString(1) }, ct, ("key", key))).SingleOrDefault();
@@ -77,6 +77,7 @@ public static class OutcomeEndpoints
             || request.After is not null && (after is null || request.After.EntryId is null || request.After.EntryId == Guid.Empty))
             return Results.BadRequest(new { error = "invalid_history_filter" });
         var session = context.Store();
+        await using var snapshot = await session.ReadSnapshotAsync(ct);
         var row = await MemberQueries.FindAsync(session, id, ct);
         if (row is null)
             return Results.NotFound();
@@ -92,6 +93,7 @@ public static class OutcomeEndpoints
                 OccurredAt = r.GetFieldValue<DateTimeOffset>(2),
                 RecordedAt = r.GetFieldValue<DateTimeOffset>(3)
             }, ct, ("ids", row.State.Aliases), ("after", after), ("key", request.After?.EntryId), ("take", limit + 1));
+        await snapshot.CommitAsync(ct);
         return Results.Ok(new
         {
             items = history.Take(limit),

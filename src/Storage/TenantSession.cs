@@ -1,3 +1,4 @@
+using System.Data;
 using Npgsql;
 
 namespace Highland.Storage;
@@ -7,15 +8,24 @@ public sealed class TenantSession(NpgsqlConnection connection, Caller caller, in
     public Caller Caller => caller;
     public Task<NpgsqlTransaction> BeginAsync(CancellationToken ct) => connection.BeginTransactionAsync(ct).AsTask();
 
-    public async Task<bool> LockAsync(bool wait, CancellationToken ct)
+    public async Task<NpgsqlTransaction> ReadSnapshotAsync(CancellationToken ct)
     {
-        // All writers of a tenant's projection serialize on the same transaction-local lock.
-        if (wait)
-        {
-            await ExecuteAsync("SELECT pg_advisory_xact_lock(hashtextextended(@tenant, 0))", ct);
-            return true;
-        }
-        return await ScalarAsync("SELECT pg_try_advisory_xact_lock(hashtextextended(@tenant, 0))", ct) is true;
+        var transaction = await connection.BeginTransactionAsync(IsolationLevel.RepeatableRead, ct);
+        await ExecuteAsync("SET TRANSACTION READ ONLY", ct);
+        return transaction;
+    }
+
+    public Task LockAsync(CancellationToken ct) =>
+        ExecuteAsync("SELECT pg_advisory_xact_lock(hashtextextended(@tenant, 0))", ct);
+
+    // Imports span a short committed run marker and a separate atomic business transaction.
+    public async Task<bool> TryLockImportAsync(CancellationToken ct) =>
+        await ScalarAsync("SELECT pg_try_advisory_lock(hashtextextended(@tenant, 0))", ct) is true;
+
+    public async Task UnlockImportAsync()
+    {
+        if (connection.State == ConnectionState.Open)
+            await ExecuteAsync("SELECT pg_advisory_unlock(hashtextextended(@tenant, 0))", CancellationToken.None);
     }
 
     private NpgsqlCommand Command(string sql, (string Name, object? Value)[] args)
