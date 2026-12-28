@@ -121,23 +121,36 @@ public sealed partial class ServiceTests
         Assert.Equal(115, first.GetProperty("new_member_facts").GetInt32());
         Assert.Equal(8, first.GetProperty("new_claim_facts").GetInt32());
         Assert.Equal(112, first.GetProperty("changed").GetInt32());
+        var member = (await WorklistAsync(app.Client)).First(m => m.GetProperty("phone_block").ValueKind == JsonValueKind.Null);
+        var lookup = new { member_id = Id(member) };
+        var receipt = await PostAsync(app.Client, "/outcomes", new
+        {
+            lookup.member_id, idempotency_key = Guid.NewGuid(), outcome = "no_answer", occurred_at = DateTimeOffset.UtcNow
+        });
         var baseline = await BusinessDigestAsync(app);
-        var page = await PostAsync(app.Client, "/ingest", new { page = 2 });
-        Assert.Equal(50, page.GetProperty("duplicates").GetInt32());
-        Assert.Equal(0, page.GetProperty("changed").GetInt32());
-        Assert.Equal(baseline, await BusinessDigestAsync(app));
-
+        async Task VerifyReplay(object body, int duplicates)
+        {
+            var replay = await PostAsync(app.Client, "/ingest", body);
+            Assert.Equal(duplicates, replay.GetProperty("duplicates").GetInt32());
+            Assert.Equal(0, replay.GetProperty("new_member_facts").GetInt32());
+            Assert.Equal(0, replay.GetProperty("new_claim_facts").GetInt32());
+            Assert.Equal(0, replay.GetProperty("changed").GetInt32());
+            Assert.Equal(baseline, await BusinessDigestAsync(app));
+        }
+        await VerifyReplay(new { page = 3 }, 15);
+        await VerifyReplay(new { page = 1 }, 50);
+        await VerifyReplay(new { page = 2 }, 50);
         await app.RestartAsync();
         await app.AuthorizeAsync();
-        var replay = await PostAsync(app.Client, "/ingest", new { });
-        Assert.Equal(123, replay.GetProperty("duplicates").GetInt32());
-        Assert.Equal(0, replay.GetProperty("changed").GetInt32());
-        Assert.Equal(baseline, await BusinessDigestAsync(app));
+        await VerifyReplay(new { }, 123);
+        var history = (await PostAsync(app.Client, "/outcomes/history", lookup)).GetProperty("items");
+        Assert.Equal(1, history.GetArrayLength());
+        Assert.True(history[0].GetProperty("entry_id").GetGuid() == receipt.GetProperty("entry_id").GetGuid());
         var status = await app.Client.GetFromJsonAsync<JsonElement>("/admin/status");
         var counts = status.GetProperty("counts");
         Assert.Equal(112, counts.GetProperty("golden").GetInt32());
         Assert.Equal(95, counts.GetProperty("listed").GetInt32());
-        Assert.Equal(3, status.GetProperty("run_count").GetInt32());
+        Assert.Equal(5, status.GetProperty("run_count").GetInt32());
         Assert.Equal(JsonValueKind.Null, status.GetProperty("last_error").ValueKind);
 
         using var other = await app.SecondTenantAsync();
