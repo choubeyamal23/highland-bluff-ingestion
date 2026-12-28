@@ -2,6 +2,8 @@
 
 ASP.NET Core 10 and PostgreSQL. One seeded Highland Bluff Health Partners ACO tenant, five synthetic files, no live vendor calls or worklist UI. **Never call the synthetic numbers.** A worklist is a review queue, not permission to contact.
 
+**Fresh import:** 115 member rows and 8 claims produce 112 golden records and 4 qualifying gap closures. Excluding 15 revoked and 2 other gap-free records leaves **95 listed, 63 phone-permitted**. Of 12 wrong numbers, 4 overlap the 24 consent reviews, leaving 8 additional phone blocks. [Fixture checks](tests/FixtureScenarios.cs) verify each decision.
+
 ## Reviewer quick start
 
 [Railway service](https://highland-api-production.up.railway.app) | [Liveness](https://highland-api-production.up.railway.app/health) | [Readiness](https://highland-api-production.up.railway.app/ready)
@@ -14,8 +16,8 @@ ASP.NET Core 10 and PostgreSQL. One seeded Highland Bluff Health Partners ACO te
 
 1. Open Swagger UI. Expand **POST /demo/session**, click **Try it out**, then **Execute** without a body or credentials. Copy only the returned `access_token`. Click **Authorize**, paste it **without** the `Bearer` prefix, authorize and close. Use this one session throughout. Never enter an operator credential in Swagger.
 2. Execute **POST /ingest** twice with `{}`. Check `GET /admin/status` for 112 golden records and `duplicates=123`, `changed=0` on replay. Execute **POST /worklist** with `{}`. For one team, copy a returned `care_manager` into the JSON body as `care_manager`.
-3. Copy one returned `member_id` into the JSON body examples for `/members/lookup` and `/precontact`, and use it as `term` for `/members/search`. Do not put IDs in URLs. Inspect `allowed` and `reason`; **do not place a call**.
-4. In **POST /outcomes**, replace `PASTE_MEMBER_ID`, keep `no_answer`, the generated UUID and UTC time, then execute the same body twice. Expect 201 then 200 with the same `entry_id`. Read `/outcomes/history` using that member ID and check `/admin/status` for one outcome.
+3. Choose a synthetic row with `phone_block: null`. Use its `member_id` in `/members/lookup` and as `term` in `/members/search`. Send its `member_id` and `version_id` to `/precontact`, in the JSON body only. Continue only if `allowed: true`. **Do not place a call.**
+4. Simulate **POST /outcomes** with that ID, `no_answer`, the generated UUID and UTC time. Execute the same body twice. Expect 201 then 200 with the same `entry_id`. Read `/outcomes/history` using that member ID and check `/admin/status` for one outcome.
 
 The UI and spec are served locally by Swashbuckle, without a CDN or external validator. Authorization is not persisted. A page reload forgets the token. An expired token returns 401; start a new sandbox and re-ingest. The Swagger page is API documentation, not a worklist UI.
 
@@ -36,11 +38,13 @@ $run = Send-Json '/ingest' @{}
 $replay = Send-Json '/ingest' @{}
 $replay | Select-Object duplicates, changed
 $page = Send-Json '/worklist' @{limit=50}
-$first = $page.items[0]
+$first = $page.items | Where-Object { $null -eq $_.phone_block } | Select-Object -First 1
+if (!$first) { throw 'No unblocked example on this page.' }
 $member = Send-Json '/members/lookup' @{member_id=$first.member_id}
 $search = Send-Json '/members/search' @{term=$first.member_id}
 $team = Send-Json '/worklist' @{care_manager=$first.care_manager; limit=10}
 $check = Send-Json '/precontact' @{member_id=$first.member_id; version_id=$first.version_id}
+if ($check.allowed -ne $true) { throw 'Precontact denied. Stop the simulation.' }
 $event = @{member_id=$first.member_id; version_id=$first.version_id; idempotency_key=[guid]::NewGuid()
            occurred_at=[DateTimeOffset]::UtcNow.ToString('o'); outcome='no_answer'}
 $receipt = Send-Json '/outcomes' $event
@@ -56,9 +60,11 @@ Expected: replay `duplicates=123`, `changed=0`; status `golden=112`, `listed=95`
 
 ## Run locally
 
-Docker with Compose is sufficient. On **first start** set two independent random, private values (32-512 visible ASCII characters for the API key). This PowerShell example sets process variables without printing secrets:
+Use Git, PowerShell and Docker with Compose. Tests also need the .NET 10 SDK. On first start, generate independent process-local secrets without printing them:
 
 ```powershell
+git clone https://github.com/choubeyamal23/highland-bluff-ingestion.git
+Set-Location .\highland-bluff-ingestion
 function New-LocalSecret {
     $bytes = New-Object byte[] 32
     $rng = [Security.Cryptography.RandomNumberGenerator]::Create()
@@ -68,16 +74,26 @@ $env:PGPASSWORD = New-LocalSecret
 $env:HIGHLAND_API_KEY = New-LocalSecret
 $env:HIGHLAND_REVIEW_SANDBOX = 'true'   # optional; only for the synthetic walkthrough
 docker compose up --build -d
-Invoke-RestMethod 'http://127.0.0.1:8080/ready'
+if ($LASTEXITCODE -ne 0) { throw 'Compose startup failed.' }
+$ready = $false
+for ($i = 0; $i -lt 30 -and !$ready; $i++) {
+    Start-Sleep -Seconds 1
+    try {
+        $ready = (Invoke-RestMethod 'http://127.0.0.1:8080/ready' -TimeoutSec 2 -ErrorAction Stop).status -eq 'ready'
+    } catch { $ready = $false }
+}
+if (!$ready) { throw 'API not ready after 30 attempts. Check docker compose ps.' }
 ```
 
-Wait for readiness, then use the quick start with the localhost base. For the persistent seeded tenant instead, replace the `$auth` line with `$auth = Invoke-RestMethod -Method Post -Uri "$base/auth/token" -Headers @{Authorization="Bearer $env:HIGHLAND_API_KEY"}`. `docker compose down` retains the database volume: keep the same database password on restart. `HIGHLAND_LOCAL_PORT` changes the published port. Without Compose, provide `PGHOST`, `PGPORT`, `PGDATABASE`, `PGUSER`, `PGPASSWORD`, `HIGHLAND_API_KEY` and optionally `PORT` (default 8080); run `dotnet run --project .\src\Highland.Api.csproj` or deploy the root Dockerfile. Startup applies numbered SQL migrations under a PostgreSQL lock. Railway supplies `PORT`; its PostgreSQL service supplies the five `PG*` variables.
+Use the quick start with `$base = 'http://127.0.0.1:8080'`. For the persistent seeded tenant instead, replace the `$auth` line with `$auth = Invoke-RestMethod -Method Post -Uri "$base/auth/token" -Headers @{Authorization="Bearer $env:HIGHLAND_API_KEY"}`. `docker compose down` retains the database volume: keep the same database password on restart. If you set `HIGHLAND_LOCAL_PORT`, update the readiness URL and base too.
+
+Without Compose, provide `PGHOST`, `PGPORT`, `PGDATABASE`, `PGUSER`, `PGPASSWORD`, `HIGHLAND_API_KEY` (32-512 visible ASCII characters) and optionally `PORT` (default 8080); run `dotnet run --project .\src\Highland.Api.csproj` or deploy the root Dockerfile. Startup applies numbered SQL migrations under a PostgreSQL lock. Railway supplies `PORT`; its PostgreSQL service supplies the five `PG*` variables.
 
 The connection pool is capped at 16 per app instance. An empty database binds to one projection policy (year, qualifying codes, name families). A conflicting configuration or a populated legacy database without a known policy fails readiness and refuses reads and writes, so rolling back a year cannot reactivate a stale projection. Use a separate database and a controlled rebuild including historical safety evidence, outcomes and decisions before changing policies or migrating an unbound store. There is no automatic year rollover. Cooldown is evaluated at read time.
 
 **Upgrade constraint:** drain old writers before applying migrations and run only one compatible writer version. Never roll back to a pre-010 or otherwise incompatible writer after retaining channel restrictions: it cannot interpret those facts safely. The version fallback covers missing or stale **read cards**, not mixed-version evidence processing. Roll forward or rebuild and revalidate from all evidence before resuming writes.
 
-With .NET 10 SDK and Docker running, `dotnet test .\Highland.slnx -c Release` runs domain tests and HTTP integration tests against disposable PostgreSQL 17, not the hosted database. `--filter "Category!=Postgres"` runs only the file and domain cases. No vendor or hosted credentials are needed.
+`dotnet test .\Highland.slnx -c Release` runs domain and HTTP integration tests against disposable PostgreSQL 17, not Railway. No vendor or hosted credentials are needed. At [794b3b6](https://github.com/choubeyamal23/highland-bluff-ingestion/commit/794b3b6041e788f591f3d8cccabc41aea5d531a5), all 89 passed, including 10 mocked upstream cases.
 
 **Identity invariant:** every adapter must pass source IDs, including claim keys, through `Canonical.Id` before hashing or matching. [The v1 overlap test](tests/IngestionTests.cs) imports raw paged JSON without demographic match keys: 50 golden records stay 50 after a padded/mixed-case update and claim, then become 52 for two genuine additions. Exact page and full replays preserve versions. New formats should map to the same canonical facts; this implementation assumes no unreleased schema.
 
@@ -131,7 +147,7 @@ Source: Colleen's kickoff discussion. The export dictionary describes fields, no
 | Decision | Implementation and reproducible evidence |
 |---|---|
 | Hard rule: revoked, deceased, held or zero-gap records never enter an agent list. Recheck before outreach. | [Eligibility](src/Domain/MemberState.cs) and [Lookup_and_precontact_use_fresh_scoped_state_even_for_an_older_list](tests/WorklistTests.cs). |
-| Hard rule: unknown is not opt-out or permission; pending alone is not exclusion. Wrong/unusable phone blocks phone only. Keep otherwise eligible people listed; use an authorized alternative or manual review. | [Merge](src/Domain/MemberMerge.cs) and [Pending_is_not_excluded_and_review_is_not_phone_permission](tests/MergeTests.cs). No alternate permission is inferred. |
+| Colleen: unknown means not yet asked, **not revoked**. Pending enrollment alone is not exclusion. A wrong or unusable number blocks phone only; keep otherwise eligible people listed for an authorized alternative or manual review. | [Merge](src/Domain/MemberMerge.cs) and [Pending_is_not_excluded_and_review_is_not_phone_permission](tests/MergeTests.cs). |
 | Identity: normalize every source key first; never join solely on household phone. | [Canonical keys](src/Domain/Facts.cs), [matching](src/Domain/Identity.cs) and [V1_canonical_overlap_updates_one_golden_and_only_two_new_keys_grow_the_count](tests/IngestionTests.cs) (50 to 50 to 52). |
 | Reconcile per measure and service year before ranking; use latest explicit language and effective assignment. | [Gap rules](src/Domain/GapReconciliation.cs), [Claim_uses_service_year_and_only_qualified_evidence_can_close_a_distinct_gap](tests/MergeTests.cs) and [Effective_coverage_routes_only_that_member_and_refuses_alias_overlaps](tests/WorklistTests.cs). |
 | Proposed starting rank, accepted by Colleen as reasonable: equal weight per distinct open CBP/GSD, descending, then ascending ID. No risk weight was agreed. | [Ranked SQL](src/Storage/MemberQueries.cs) and [Two_gaps_beat_high_risk_then_a_qualifying_claim_restores_the_id_tie_break](tests/WorklistTests.cs). |
@@ -150,7 +166,8 @@ Source: Colleen's kickoff discussion. The export dictionary describes fields, no
 - Pre-upgrade unresolved dead letters are marked `legacy_review_required`; replay alone cannot prove the old handler retained every stop. Keep them held pending an authorized source review and controlled database repair. The compact worklist projection is version-stamped: an old writer's missing or outdated card falls back to the current version, never an older card.
 - No general update timestamp exists. Assume snapshot midnight UTC for member fields; latest explicit value per field wins, null preserves, restrictive safety facts win ties, then a stable content digest. `last_contact_at` dates outreach only. Eighteen rows lack a contact pair; two UTC contact dates exceed the snapshot date and are retained and flagged. Explicit bad phone replaces a good one and blocks phone only. The observed integer risk tiers 1-4 are not a contractual bound or a score. An unparseable optional tier is flagged.
 - [Eight claims](fixtures/recent_claims.json), four serviced after the snapshot, include no stable claim ID or reversal field. [Configured rules](src/appsettings.json) use 2026 **service date**, not receipt or machine time. Only direct CBP and GSD codes qualify: one CBP and three GSD closures, one involving a linked pair. No inference from notes, A1C-LAB, FLU or AWV. Union positive opening evidence per year; null/empty lists never close gaps. The tested extension accepts `claim_id` and `reverses_claim_id`: remove only the referenced evidence; reopen after the last supporting claim is reversed. Conflicts are held.
-- Kickoff safety rules override ranking: never list revoked, deceased, held or zero-gap members. Unknown consent is reviewable, not opt-out or permission. Pending enrollment alone is not exclusion. Unusable numbers go to review; no alternate channel is assumed. A late contrary safety fact or attempted reinstatement stays held pending Mateo. No automatic expiry. Language is the latest explicit preference; missing or non-English is flagged. Routing is not authorization. Cooldowns default off (`Policy:CooldownHours`). Caller must check immediately before outreach; there is no atomic transaction with an external dialer.
+- **Conservative assumption pending Mateo's channel and reinstatement policy:** block automated phone outreach for unknown consent without treating it as opt-out. Hold late safety conflicts and attempted reinstatements for explicit review, with no automatic expiry. No alternate permission is inferred. Check immediately before outreach; there is no atomic transaction with an external dialer.
+- Language is the latest explicit preference; missing or non-English is flagged. Routing is not authorization. Cooldowns default off (`Policy:CooldownHours`).
 - **Observed hosted smoke:** [ingest revision](https://github.com/choubeyamal23/highland-bluff-ingestion/commit/d3e59be53733266c76be1b3993fc964e4ab67e74) inserted 115 member facts and eight claims. Page 2/full replay: 50/123 duplicates, zero changed. Before linking there are 97 non-revoked source candidates. After linking: 112 golden, 15 revoked, two other gap-free, 95 listed (40 two-gap, 55 one-gap). This is **not** a callable count. [Read revision](https://github.com/choubeyamal23/highland-bluff-ingestion/commit/445b9ecb788180cf95b83b64f53df670e0b9e6b0) matched independent source-derived order for all 95, six manager partitions and 24 Spanish-language entries. No deceased fixture rows; tests construct that case.
 - **Hosted sandbox check:** [e0e4897](https://github.com/choubeyamal23/highland-bluff-ingestion/commit/e0e48971cf2306a60af3f3e07d0e928cbce7af45) started two empty sessions. Both independently loaded 112 golden records and listed 95. One synthetic opt-out plus its retry persisted once in A, denied the stale precontact check and lowered A to 94; B remained at 95 with zero outcomes.
 
