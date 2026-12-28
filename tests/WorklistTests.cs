@@ -72,6 +72,27 @@ public sealed partial class ServiceTests
     }
 
     [Fact]
+    public async Task Two_gaps_beat_high_risk_then_a_qualifying_claim_restores_the_id_tie_break()
+    {
+        await using var app = await pg.CreateAsync();
+        await app.AuthorizeAsync();
+        var a = Original with { MemberId = "A", RiskTier = 4, Gaps = ["CBP"] };
+        var b = Original with { MemberId = "B", RiskTier = 1, BirthYear = 1975, Gaps = ["CBP", "GSD"] };
+        await SeedAsync(app, a, b);
+        var before = await WorklistAsync(app.Client, a.CareManager);
+        Assert.Equal(["B", "A"], before.Select(Id));
+        Assert.Equal([2, 1], before.Select(m => m.GetProperty("score").GetInt32()));
+
+        var batch = SnapshotOf(a, b);
+        var claim = Claim with { MemberId = b.MemberId };
+        batch.Facts.Add(new(Feeds.HighlandExport.Claims, 1, 1, b.MemberId, Canonical.Fingerprint(claim), JsonSerializer.Serialize(claim)));
+        await app.Services.GetRequiredService<Ingestion>().ImportAsync(new(Access.Tenant, "practice"), batch, null, default);
+        var after = await WorklistAsync(app.Client, a.CareManager);
+        Assert.Equal(["A", "B"], after.Select(Id));
+        Assert.Equal([1, 1], after.Select(m => m.GetProperty("score").GetInt32()));
+    }
+
+    [Fact]
     public async Task Real_agent_lists_partition_the_reconciled_snapshot_and_replay_is_stable()
     {
         await using var app = await pg.CreateAsync();

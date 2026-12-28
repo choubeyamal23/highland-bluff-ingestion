@@ -104,7 +104,7 @@ public static class HighlandExport
     private static string? OptionalId(JsonElement row, string name) =>
         Text(row, name) is { } text ? Canonical.Id(text) ?? throw new InvalidFeed("invalid_claim_id") : null;
 
-    private static string? Phone(JsonElement row)
+    internal static string? Phone(JsonElement row)
     {
         if (!row.TryGetProperty("phone", out var value) || value.ValueKind == JsonValueKind.Null)
             return null;

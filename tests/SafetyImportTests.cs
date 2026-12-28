@@ -8,7 +8,8 @@ namespace Highland.Tests;
 
 public sealed partial class ServiceTests
 {
-    private static async Task<Snapshot> RawPagesAsync(object second, string pageDate, bool brokenClaims = false)
+    private static async Task<Snapshot> RawPagesAsync(object second, string pageDate, bool brokenClaims = false,
+        DateOnly? firstDate = null)
     {
         var temp = Directory.CreateTempSubdirectory("highland-page-safety");
         try
@@ -22,7 +23,7 @@ public sealed partial class ServiceTests
             });
             await File.WriteAllTextAsync(Path.Combine(temp.FullName, "members_page_1.json"), JsonSerializer.Serialize(new
             {
-                snapshot_date = Day, page = 1, page_size = 50, total_pages = 2, next_page = "/v1/members?page=2", data = rows
+                snapshot_date = firstDate ?? Day, page = 1, page_size = 50, total_pages = 2, next_page = "/v1/members?page=2", data = rows
             }));
             await File.WriteAllTextAsync(Path.Combine(temp.FullName, "members_page_2.json"), JsonSerializer.Serialize(new
             {
@@ -79,6 +80,45 @@ public sealed partial class ServiceTests
         var check = await PostAsync(app.Client, "/precontact", new { member_id = Original.MemberId });
         Assert.Equal(expected, check.GetProperty("reason").GetString());
         Assert.Empty(await WorklistAsync(app.Client));
+    }
+
+    [Fact]
+    public async Task Failed_claims_cannot_restore_unknown_consent_or_an_unverified_phone_on_old_replay()
+    {
+        await using var app = await pg.CreateAsync();
+        await app.AuthorizeAsync();
+        var importer = app.Services.GetRequiredService<Ingestion>();
+        var caller = new Caller(Access.Tenant, "practice");
+        var ids = new[] { "TEST-B", "TEST-C", "TEST-D", "TEST-E" };
+        var initial = ids.Select((id, i) => Original with
+        {
+            MemberId = id, BirthYear = 1970 + i, Consent = i == 3 ? Consent.Unknown : Consent.Granted
+        }).ToArray();
+        await SeedAsync(app, initial);
+        for (var i = 0; i < ids.Length; i++)
+        {
+            var singlePage = i == 1;
+            var date = singlePage ? Day : Day.AddDays(1);
+            var failed = await RawPagesAsync(new
+            {
+                mbr_id = ids[i], outreach_consent = i == 0 ? "unknown" : "granted",
+                phone = i switch { 1 => "   ", 2 => "2025550102", _ => Original.Phone }
+            }, date.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture), brokenClaims: true, firstDate: date);
+            var report = await importer.ImportAsync(caller, failed, singlePage ? 1 : null, default);
+            Assert.Equal("failed", report.Status);
+            Assert.Equal(0, report.NewMemberFacts);
+        }
+        await SeedAsync(app, initial);
+        Assert.Equal(4, (await WorklistAsync(app.Client)).Count);
+        foreach (var id in ids)
+        {
+            var check = await PostAsync(app.Client, "/precontact", new { member_id = id });
+            Assert.False(check.GetProperty("allowed").GetBoolean());
+            Assert.Equal(JsonValueKind.Null, check.GetProperty("phone").ValueKind);
+        }
+        var trusted = initial[2] with { EffectiveAt = At.AddDays(2), Snapshot = Day.AddDays(2), Phone = "2025550102" };
+        await importer.ImportAsync(caller, SnapshotOf(trusted) with { Date = trusted.Snapshot }, null, default);
+        Assert.True((await PostAsync(app.Client, "/precontact", new { member_id = ids[2] })).GetProperty("allowed").GetBoolean());
     }
 
     [Fact]

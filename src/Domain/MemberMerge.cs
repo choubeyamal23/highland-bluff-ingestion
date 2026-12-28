@@ -75,7 +75,7 @@ public sealed class MemberMerge
         var contacts = events.Where(e => e.Fact.LastContact is not null)
             .Select(e => new ContactEvent(e.Fact.LastContact!, e.Fact.Phone, e.Hash))
             .Concat(outcomes.Select(o => new ContactEvent(o.Contact, o.Phone, Canonical.Fingerprint(o))))
-            .Concat(phoneStops.Where(s => s.At.HasValue).Select(s =>
+            .Concat(phoneStops.Where(s => !s.UnverifiedChange && s.At.HasValue).Select(s =>
                 new ContactEvent(new(s.At!.Value, Disposition.WrongNumber), s.Phone, Canonical.Fingerprint(s))))
             .OrderByDescending(e => e.Contact.At).ThenByDescending(e => e.Contact.Outcome == Disposition.WrongNumber)
             .ThenBy(e => e.Hash, StringComparer.Ordinal).ToArray();
@@ -83,9 +83,14 @@ public sealed class MemberMerge
         if (last is not null)
             sources["last_contact"] = last.Hash;
         var phone = Phone();
+        var verifiedAt = events.FirstOrDefault(e => e.Hash == sources.GetValueOrDefault("phone"))?.Fact.EffectiveAt;
+        var unverified = phoneStops.Any(s => s.UnverifiedChange && (s.At is null || verifiedAt is null || s.At >= verifiedAt)
+            && s.Phone != Canonical.Phone(phone));
+        if (unverified)
+            phone = string.Empty;
         bool AffectsPhone(string? observed) => Canonical.Phone(observed) is not { } key || key == Canonical.Phone(phone);
         var wrongNumber = contacts.Any(c => c.Contact.Outcome == Disposition.WrongNumber && AffectsPhone(c.Phone))
-            || phoneStops.Any(s => !s.At.HasValue && AffectsPhone(s.Phone));
+            || phoneStops.Any(s => !s.UnverifiedChange && !s.At.HasValue && AffectsPhone(s.Phone));
 
         var consents = events.Where(e => e.Fact.Consent.HasValue)
             .Select(e => new Signal<Consent>(e.Fact.Consent!.Value, e.Fact.EffectiveAt, e.Hash))
@@ -109,6 +114,7 @@ public sealed class MemberMerge
         if (consent is null or Consent.Unknown) reviews.Add("consent_review");
         if (enrollment is null) reviews.Add("enrollment_review");
         if (wrongNumber) reviews.Add("wrong_number");
+        if (unverified) reviews.Add("unverified_phone");
         if (Canonical.Phone(phone) is null) reviews.Add("unusable_phone");
         if (events.Any(e => e.Fact.LastContact is { } c
             && DateOnly.FromDateTime(c.At.UtcDateTime) > e.Fact.Snapshot))
