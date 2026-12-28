@@ -13,11 +13,13 @@ public sealed partial class ServiceTests
         public List<string> Reads { get; } = [];
         public byte[]? V2 { get; set; }
         public byte[]? V1 { get; set; }
+        public string? Misroute { get; set; }
         public bool MissingDictionary { get; set; }
 
         public Task<byte[]> ReadAsync(string feed, int page, CancellationToken ct)
         {
             Reads.Add(feed);
+            if (feed == Misroute) return Task.FromResult(V2!);
             if (feed == HighlandExport.Metadata && MissingDictionary)
                 throw new FileNotFoundException();
             if (feed == HighlandExport.Members && V1 is not null)
@@ -30,6 +32,43 @@ public sealed partial class ServiceTests
         {
             schema_version = 2, page = 1, total_pages = 1, data = rows
         });
+    }
+
+    [Fact]
+    public async Task Unidentified_rejection_cannot_be_replaced_by_another_member_at_the_same_position()
+    {
+        var source = new CutoverSource();
+        await using var app = await pg.CreateAsync(operatorSource: source);
+        await app.AuthorizeAsync();
+        await SeedAsync(app, MergeTests.Original);
+        var row = new { member_id = "", consent = new { outreach = "GRANTED" }, status = "ACTIVE", source_updated_at = "2026-12-23T00:00:00Z" };
+        source.SetRows(row);
+        using var failed = await app.Client.PostAsJsonAsync("/ingest", new { version = "v2" });
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, failed.StatusCode);
+        source.SetRows(row with { member_id = "OTHER" });
+        await PostAsync(app.Client, "/ingest", new { version = "v2" });
+        var check = await PostAsync(app.Client, "/precontact", new { member_id = MergeTests.Original.MemberId });
+        Assert.False(check.GetProperty("allowed").GetBoolean());
+    }
+
+    [Theory]
+    [InlineData("metadata")]
+    [InlineData("claims")]
+    public async Task Misrouted_member_stops_survive_clean_resource_replay(string resource)
+    {
+        var source = new CutoverSource { Misroute = resource };
+        await using var app = await pg.CreateAsync(operatorSource: source);
+        await app.AuthorizeAsync();
+        await SeedAsync(app, MergeTests.Original);
+        source.SetRows(new { member_id = " test-a ", consent = new { outreach = "DENIED" }, status = "DECEASED",
+            source_updated_at = "2026-12-22T00:00:00Z" });
+        using var failed = await app.Client.PostAsJsonAsync("/ingest", new { version = "v1" });
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, failed.StatusCode);
+        source.Misroute = null;
+        await PostAsync(app.Client, "/ingest", new { version = "v1" });
+        var member = await PostAsync(app.Client, "/members/lookup", new { member_id = "TEST-A" });
+        Assert.Equal("revoked", member.GetProperty("outreach_consent").GetString());
+        Assert.Equal("deceased", member.GetProperty("enrollment_status").GetString());
     }
 
     [Fact]

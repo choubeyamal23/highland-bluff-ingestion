@@ -193,7 +193,7 @@ public sealed class Ingestion(Database database, Projection projection, SafetyEv
                     SELECT 1 FROM corrected ok WHERE ok.feed = q.feed
                         AND (ok.feed = 'claims' OR ok.explicit_safety)
                         AND (ok.feed <> 'members_v2' OR ok.effective_at >= q.rejected_at)
-                        AND (ok.id = q.source_id OR (q.source_id IS NULL AND q.page = ok.page AND q.position = ok.pos)))
+                        AND ok.id = q.source_id)
                 END
             """, ct, ("date", batch.Date), ("includes_v1", batch.Mode != ExportMode.V2),
             ("includes_v2", batch.Mode != ExportMode.V1),

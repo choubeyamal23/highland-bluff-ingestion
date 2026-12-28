@@ -18,8 +18,7 @@ public sealed class SafetyEvidence(Policy policy)
                 yield return signal with { SchemaVersion = row.SchemaVersion };
         }
 
-        foreach (var issue in batch.Rejections.Where(r => r.Feed is HighlandExport.Members or HighlandExport.MembersV2
-            && r.Payload.Length > 0))
+        foreach (var issue in batch.Rejections.Where(r => r.Payload.Length > 0))
         {
             if (issue.Reason == "invalid_json")
                 continue;

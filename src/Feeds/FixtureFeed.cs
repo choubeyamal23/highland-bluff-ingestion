@@ -89,6 +89,22 @@ public sealed class FixtureFeed(IExportTransport transport)
                     digest.AppendData(bytes);
                     using var document = Parse(bytes);
                     var root = document.RootElement;
+                    if (feed is Metadata or Claims && root.ValueKind == JsonValueKind.Object
+                        && root.TryGetProperty("data", out var misplaced) && misplaced.ValueKind == JsonValueKind.Array
+                        && misplaced.EnumerateArray().Any(IsMemberRow))
+                    {
+                        var index = 0;
+                        foreach (var row in misplaced.EnumerateArray())
+                        {
+                            index++;
+                            if (!IsMemberRow(row)) continue;
+                            var v2 = row.TryGetProperty("consent", out _) || row.TryGetProperty("member_id", out _);
+                            if (MemberId(row, v2 ? "member_id" : "mbr_id") is null)
+                                rejections.Add(new(v2 ? MembersV2 : Members, page, index, null,
+                                    "unidentified_member", JsonSerializer.SerializeToUtf8Bytes(row)));
+                        }
+                        throw new InvalidFeed("misrouted_members");
+                    }
                     if (feed == Metadata)
                     {
                         CheckDictionary(root);
@@ -135,6 +151,10 @@ public sealed class FixtureFeed(IExportTransport transport)
             }
         }
     }
+
+    private static bool IsMemberRow(JsonElement row) => row.ValueKind == JsonValueKind.Object &&
+        (row.TryGetProperty("outreach_consent", out _) || row.TryGetProperty("enrollment_status", out _)
+        || row.TryGetProperty("consent", out _) || row.TryGetProperty("member_id", out _) && row.TryGetProperty("status", out _));
 
     private static JsonDocument Parse(byte[] bytes) =>
         JsonDocument.Parse(bytes, new JsonDocumentOptions { AllowDuplicateProperties = false, MaxDepth = 16 });
