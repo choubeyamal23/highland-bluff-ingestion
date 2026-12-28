@@ -1,0 +1,129 @@
+using System.Net;
+using System.Net.Http.Json;
+using System.Text.Json;
+using Highland.Domain;
+using Microsoft.Extensions.DependencyInjection;
+using static Highland.Tests.MergeTests;
+
+namespace Highland.Tests;
+
+public sealed partial class ServiceTests
+{
+    private static Task<IngestReport> SeedAsync(TestService app, params MemberFact[] facts) =>
+        app.Services.GetRequiredService<Ingestion>().ImportAsync(new(Access.Tenant, "practice"),
+            SnapshotOf(facts), null, default);
+
+    private static async Task<List<JsonElement>> WorklistAsync(HttpClient client, string? manager = null,
+        string? language = null, int limit = 50)
+    {
+        List<JsonElement> rows = [];
+        JsonElement? after = null;
+        for (var i = 0; i < 200; i++)
+        {
+            var response = await PostAsync(client, "/worklist", new { care_manager = manager, language, limit, after });
+            var page = response.GetProperty("items");
+            Assert.InRange(page.GetArrayLength(), 0, limit);
+            rows.AddRange(page.EnumerateArray());
+            after = response.GetProperty("next");
+            if (after.Value.ValueKind == JsonValueKind.Null)
+                return rows;
+            Assert.Equal(limit, page.GetArrayLength());
+        }
+        throw new InvalidOperationException("cursor_not_advancing");
+    }
+
+    private static string Id(JsonElement member) => member.GetProperty("member_id").GetString()!;
+
+    [Fact]
+    public async Task Ranking_is_gap_first_then_stable_id_across_page_edges_after_filtering_and_claims()
+    {
+        await using var app = await pg.CreateAsync();
+        await app.AuthorizeAsync();
+        var facts = Enumerable.Range(0, 60).Select(i => Original with
+        {
+            MemberId = $"CASE-{i:D3}",
+            FirstName = $"Unit{i}",
+            CareManager = i == 59 ? null : i % 2 == 0 ? "team-a" : "team-b",
+            PreferredLanguage = i % 3 == 0 ? "vi" : "en",
+            RiskTier = i == 0 ? 4 : 1,
+            Gaps = i == 0 ? ["CBP"] : ["CBP", "GSD"],
+            Enrollment = i == 56 ? Enrollment.Deceased : Enrollment.Pending,
+            Consent = i == 57 ? Consent.Revoked : Consent.Granted
+        }).Reverse().ToArray();
+        var snapshot = SnapshotOf(facts);
+        var claim = Claim with { MemberId = "CASE-001" };
+        snapshot.Facts.Add(new(Feeds.HighlandExport.Claims, 1, 1, claim.MemberId,
+            Canonical.Fingerprint(claim), JsonSerializer.Serialize(claim)));
+        await app.Services.GetRequiredService<Ingestion>().ImportAsync(new(Access.Tenant, "practice"), snapshot, null, default);
+        var rows = await WorklistAsync(app.Client);
+        var expected = Enumerable.Range(2, 54).Concat([58, 59, 0, 1]).ToArray();
+        Assert.Equal(expected.Select(n => $"CASE-{n:D3}"), rows.Select(Id));
+        Assert.Equal(2, rows[0].GetProperty("score").GetInt32());
+        Assert.Equal(1, rows[^1].GetProperty("score").GetInt32());
+        Assert.True(rows[^3].GetProperty("unassigned").GetBoolean());
+
+        var filtered = await WorklistAsync(app.Client, "team-a", "vi", 3);
+        Assert.Equal(new[] { 6, 12, 18, 24, 30, 36, 42, 48, 54, 0 }.Select(n => $"CASE-{n:D3}"), filtered.Select(Id));
+        Assert.All(filtered, item => Assert.True(item.GetProperty("language_support_required").GetBoolean()));
+        var unassigned = await PostAsync(app.Client, "/worklist", new { unassigned = true });
+        Assert.Equal("CASE-059", Id(Assert.Single(unassigned.GetProperty("items").EnumerateArray())));
+        using var invalid = await app.Client.PostAsJsonAsync("/worklist", new { limit = 51 });
+        Assert.Equal(HttpStatusCode.BadRequest, invalid.StatusCode);
+    }
+
+    [Fact]
+    public async Task Real_agent_lists_partition_the_reconciled_snapshot_and_replay_is_stable()
+    {
+        await using var app = await pg.CreateAsync();
+        await app.AuthorizeAsync();
+        await PostAsync(app.Client, "/ingest", new { });
+        var all = await WorklistAsync(app.Client);
+        Assert.Equal(95, all.Count);
+        Assert.Equal(95, all.Select(Id).Distinct().Count());
+        Assert.True(all.Take(40).All(m => m.GetProperty("score").GetInt32() == 2));
+        Assert.True(all.Skip(40).All(m => m.GetProperty("score").GetInt32() == 1));
+        Assert.True(all.All(m => m.GetProperty("outreach_consent").GetString() != "revoked"
+            && m.GetProperty("enrollment_status").GetString() != "deceased"));
+        var managers = await app.Client.GetFromJsonAsync<JsonElement>("/managers");
+        var total = 0;
+        foreach (var entry in managers.EnumerateArray())
+        {
+            var manager = entry.GetProperty("care_manager").GetString();
+            var subset = await WorklistAsync(app.Client, manager, limit: 4);
+            Assert.True(subset.Select(Id).SequenceEqual(all.Where(r =>
+                r.GetProperty("care_manager").GetString() == manager).Select(Id)));
+            total += subset.Count;
+        }
+        Assert.Equal(all.Count, total);
+        await PostAsync(app.Client, "/ingest", new { });
+        Assert.Equal(Canonical.Fingerprint(all), Canonical.Fingerprint(await WorklistAsync(app.Client, limit: 7)));
+    }
+
+    [Fact]
+    public async Task Lookup_and_precontact_use_fresh_scoped_state_even_for_an_older_list()
+    {
+        await using var app = await pg.CreateAsync();
+        await app.AuthorizeAsync();
+        await SeedAsync(app, Original, Original with { MemberId = "TEST-B" });
+        var alias = new { member_id = " test-b " };
+        var member = await PostAsync(app.Client, "/members/lookup", alias);
+        Assert.Equal("TEST-A", Id(member));
+        Assert.Equal(2, member.GetProperty("aliases").GetArrayLength());
+        var search = await PostAsync(app.Client, "/members/search", new { term = "test-b" });
+        Assert.Equal(1, search.GetProperty("items").GetArrayLength());
+        Assert.True((await PostAsync(app.Client, "/precontact", alias)).GetProperty("allowed").GetBoolean());
+        var stale = new { member_id = "test-a", version_id = member.GetProperty("version_id") };
+        await SeedAsync(app, Original with { Consent = Consent.Revoked, EffectiveAt = At.AddHours(1) });
+        var check = await PostAsync(app.Client, "/precontact", stale);
+        Assert.False(check.GetProperty("allowed").GetBoolean());
+        Assert.Equal("revoked", check.GetProperty("reason").GetString());
+        Assert.Equal(JsonValueKind.Null, check.GetProperty("phone").ValueKind);
+        Assert.Empty(await WorklistAsync(app.Client));
+        using var other = await app.SecondTenantAsync();
+        using var hidden = await other.PostAsJsonAsync("/members/lookup", alias);
+        Assert.Equal(HttpStatusCode.NotFound, hidden.StatusCode);
+        using var spoof = await other.PostAsJsonAsync("/worklist", new { tenant = Access.Tenant });
+        Assert.Equal(HttpStatusCode.BadRequest, spoof.StatusCode);
+        Assert.Empty(await WorklistAsync(other));
+    }
+}
