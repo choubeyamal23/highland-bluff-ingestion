@@ -9,6 +9,33 @@ namespace Highland.Tests;
 public sealed partial class ServiceTests
 {
     [Fact]
+    public async Task An_incompatible_year_cannot_serve_or_write_an_alternate_projection_and_rollback_keeps_opt_out()
+    {
+        await using var app = await pg.CreateAsync();
+        await app.AuthorizeAsync();
+        await SeedAsync(app, Original with { EffectiveAt = At.AddYears(-10) });
+        var request = new
+        {
+            member_id = Original.MemberId, idempotency_key = Guid.NewGuid(),
+            outcome = "opt_out", occurred_at = DateTimeOffset.UtcNow
+        };
+        await PostAsync(app.Client, "/outcomes", request);
+        var bearer = app.Client.DefaultRequestHeaders.Authorization;
+        await app.RestartAsync(Rules.Year + 1);
+        app.Client.DefaultRequestHeaders.Authorization = bearer;
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, (await app.Client.GetAsync("/ready")).StatusCode);
+        using var read = await app.Client.PostAsJsonAsync("/precontact", new { request.member_id });
+        using var write = await app.Client.PostAsJsonAsync("/outcomes", request);
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, read.StatusCode);
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, write.StatusCode);
+        await app.RestartAsync();
+        await app.AuthorizeAsync();
+        Assert.Empty(await WorklistAsync(app.Client));
+        var check = await PostAsync(app.Client, "/precontact", new { request.member_id });
+        Assert.Equal("revoked", check.GetProperty("reason").GetString());
+    }
+
+    [Fact]
     public async Task Concurrent_outcome_retries_record_once_and_history_survives_restart_and_snapshot_replay()
     {
         await using var app = await pg.CreateAsync();

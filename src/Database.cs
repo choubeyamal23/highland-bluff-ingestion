@@ -8,9 +8,11 @@ public sealed class Database(IConfiguration configuration, Policy policy) : Back
 {
     private readonly NpgsqlDataSource? source = Configure(configuration);
     private volatile bool migrated;
+    private volatile bool policyMismatch;
 
     public NpgsqlDataSource Source => source ?? throw new InvalidOperationException("database_unconfigured");
     public bool Initialized => migrated;
+    public bool PolicyMismatch => policyMismatch;
     public async Task<TenantSession> OpenAsync(Caller caller, CancellationToken ct) =>
         new(await Source.OpenConnectionAsync(ct), caller, policy.Year);
 
@@ -27,6 +29,9 @@ public sealed class Database(IConfiguration configuration, Policy policy) : Back
             Database = config["PGDATABASE"],
             Username = config["PGUSER"],
             Password = config["PGPASSWORD"],
+            MaxPoolSize = 16,
+            MaxAutoPrepare = 32,
+            AutoPrepareMinUsages = 3,
             Timeout = 4,
             CommandTimeout = 30,
             IncludeErrorDetail = false
@@ -46,7 +51,12 @@ public sealed class Database(IConfiguration configuration, Policy policy) : Back
         {
             try
             {
-                await MigrateAsync(stoppingToken);
+                if (!await MigrateAsync(stoppingToken))
+                {
+                    policyMismatch = true;
+                    Console.Error.WriteLine("projection_policy_mismatch");
+                    return;
+                }
                 migrated = true;
                 return;
             }
@@ -58,7 +68,7 @@ public sealed class Database(IConfiguration configuration, Policy policy) : Back
         }
     }
 
-    private async Task MigrateAsync(CancellationToken ct)
+    private async Task<bool> MigrateAsync(CancellationToken ct)
     {
         await using var connection = await Source.OpenConnectionAsync(ct);
         await using var transaction = await connection.BeginTransactionAsync(ct);
@@ -84,7 +94,19 @@ public sealed class Database(IConfiguration configuration, Policy policy) : Back
             cmd.CommandText = await reader.ReadToEndAsync(ct);
             await cmd.ExecuteNonQueryAsync(ct);
         }
+        // One active generation: a process must not serve an old projection after tenant-wide safety writes.
+        cmd.CommandText = """
+            INSERT INTO projection_policy (measure_year, fingerprint)
+            SELECT @year, @key WHERE NOT EXISTS (SELECT FROM member_versions WHERE measure_year <> @year)
+            ON CONFLICT DO NOTHING;
+            SELECT EXISTS (SELECT FROM projection_policy WHERE measure_year = @year AND fingerprint = @key)
+            """;
+        cmd.Parameters.AddWithValue("year", policy.Year);
+        cmd.Parameters.AddWithValue("key", policy.ProjectionKey);
+        if (await cmd.ExecuteScalarAsync(ct) is not true)
+            return false;
         await transaction.CommitAsync(ct);
+        return true;
     }
 
     public async Task<bool> ReadyAsync(CancellationToken ct)

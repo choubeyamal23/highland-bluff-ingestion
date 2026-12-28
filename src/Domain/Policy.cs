@@ -10,6 +10,7 @@ public sealed class Policy
 
     public int Year { get; }
     public TimeSpan Cooldown { get; }
+    public string ProjectionKey { get; }
 
     public Policy(PolicyOptions options)
     {
@@ -34,6 +35,12 @@ public sealed class Policy
             if (variants.Length < 2 || variants.Any(v => !names.TryAdd(v, variants[0])))
                 throw new ArgumentException("invalid_or_overlapping_name_family");
         }
+        ProjectionKey = Canonical.Fingerprint(new
+        {
+            Year,
+            Codes = codeToMeasure.OrderBy(p => p.Key, StringComparer.Ordinal),
+            Names = names.OrderBy(p => p.Key, StringComparer.Ordinal)
+        });
     }
 
     public static bool Tracked(string measure) => measure is "CBP" or "GSD";

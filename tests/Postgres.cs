@@ -7,6 +7,7 @@ using System.Text;
 using System.Text.Json;
 using Highland;
 using Microsoft.AspNetCore.Builder;
+using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
 
 namespace Highland.Tests;
@@ -88,13 +89,16 @@ public sealed class TestService(NpgsqlConnectionStringBuilder settings) : IAsync
     public IServiceProvider Services => app.Services;
     public bool DemoEnabled { get; set; }
 
-    public async Task StartAsync()
+    public async Task StartAsync(int? measureYear = null)
     {
-        app = ApiHost.Build([
+        List<string> args = [
             $"--PGHOST={settings.Host}", $"--PGPORT={settings.Port}", $"--PGDATABASE={settings.Database}",
             $"--PGUSER={settings.Username}", $"--PGPASSWORD={settings.Password}", $"--HIGHLAND_API_KEY={secret}",
             $"--HIGHLAND_MATEO_KEY={leadSecret}", $"--HIGHLAND_REVIEW_SANDBOX={DemoEnabled}"
-        ]);
+        ];
+        if (measureYear.HasValue)
+            args.Add($"--Policy:MeasureYear={measureYear}");
+        app = ApiHost.Build([.. args]);
         app.Urls.Clear();
         app.Urls.Add("http://127.0.0.1:0");
         await app.StartAsync();
@@ -104,6 +108,8 @@ public sealed class TestService(NpgsqlConnectionStringBuilder settings) : IAsync
         {
             using var response = await Client.GetAsync("/ready", timeout.Token);
             if (response.IsSuccessStatusCode)
+                break;
+            if (measureYear.HasValue && app.Services.GetRequiredService<Database>().PolicyMismatch)
                 break;
             await Task.Delay(100, timeout.Token);
         }
@@ -135,10 +141,10 @@ public sealed class TestService(NpgsqlConnectionStringBuilder settings) : IAsync
         return client;
     }
 
-    public async Task RestartAsync()
+    public async Task RestartAsync(int? measureYear = null)
     {
         await StopAsync();
-        await StartAsync();
+        await StartAsync(measureYear);
     }
 
     private async Task StopAsync()
