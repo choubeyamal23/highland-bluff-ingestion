@@ -29,6 +29,8 @@ public sealed class CorvanaTests
         try
         {
             var feed = new FixtureFeed(temp.FullName);
+            File.Copy(Path.Combine(AppContext.BaseDirectory, "fixtures", "metadata.json"),
+                Path.Combine(temp.FullName, "metadata.json"));
             foreach (var envelope in new[]
             {
                 new { schema_version = 3, page = 1, total_pages = 1, next_page = "", data = await RowsAsync() },

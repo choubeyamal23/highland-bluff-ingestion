@@ -23,7 +23,7 @@ public sealed partial class ServiceTests
     {
         await using var app = await pg.CreateAsync();
         await app.AuthorizeAsync();
-        await PostAsync(app.Client, "/ingest", new { });
+        await PostAsync(app.Client, "/ingest", new { version = "v1" });
         var source = await SourceRowsAsync();
         var listed = await WorklistAsync(app.Client);
         int wrong = 0, unknown = 0, both = 0, pending = 0, permitted = 0;
@@ -68,7 +68,7 @@ public sealed partial class ServiceTests
     {
         await using var app = await pg.CreateAsync();
         await app.AuthorizeAsync();
-        await PostAsync(app.Client, "/ingest", new { });
+        await PostAsync(app.Client, "/ingest", new { version = "v1" });
         var source = await SourceRowsAsync();
         var mixed = source.GroupBy(pair => pair.Value.GetProperty("phone").GetString()!)
             .Where(group => group.Any(p => p.Value.GetProperty("outreach_consent").GetString() == "revoked")
@@ -105,7 +105,7 @@ public sealed partial class ServiceTests
     {
         await using var app = await pg.CreateAsync();
         await app.AuthorizeAsync();
-        var ingest = await PostAsync(app.Client, "/ingest", new { });
+        var ingest = await PostAsync(app.Client, "/ingest", new { version = "v1" });
         var snapshot = DateOnly.ParseExact(ingest.GetProperty("snapshot_date").GetString()!, "yyyy-MM-dd");
         var source = await SourceRowsAsync();
         var all = await WorklistAsync(app.Client);

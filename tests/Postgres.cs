@@ -89,13 +89,16 @@ public sealed class TestService(NpgsqlConnectionStringBuilder settings, IExportT
     public NpgsqlDataSource Source { get; } = NpgsqlDataSource.Create(settings.ConnectionString);
     public IServiceProvider Services => app.Services;
     public bool DemoEnabled { get; set; }
+    public bool V1Enabled { get; set; } = true;
+    public bool IngestPaused { get; set; }
 
     public async Task StartAsync(int? measureYear = null)
     {
         List<string> args = [
             $"--PGHOST={settings.Host}", $"--PGPORT={settings.Port}", $"--PGDATABASE={settings.Database}",
             $"--PGUSER={settings.Username}", $"--PGPASSWORD={settings.Password}", $"--HIGHLAND_API_KEY={secret}",
-            $"--HIGHLAND_MATEO_KEY={leadSecret}", $"--HIGHLAND_REVIEW_SANDBOX={DemoEnabled}"
+            $"--HIGHLAND_MATEO_KEY={leadSecret}", $"--HIGHLAND_REVIEW_SANDBOX={DemoEnabled}",
+            $"--HIGHLAND_V1_ENABLED={V1Enabled}", $"--HIGHLAND_INGEST_PAUSED={IngestPaused}"
         ];
         if (measureYear.HasValue)
             args.Add($"--Policy:MeasureYear={measureYear}");

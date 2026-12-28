@@ -52,7 +52,7 @@ public sealed class ReviewSandboxes(Database database, Access access, FixtureFee
             context.Response.Headers.RetryAfter = "60";
             return Results.Json(new { error = "demo_capacity" }, statusCode: 429);
         }
-        if (!(await feed.ReadAsync(ct)).PublicFixture)
+        if (!(await feed.ReadAsync(ct, ExportMode.Both)).PublicFixture)
             return Results.StatusCode(503);
 
         var id = Guid.NewGuid();

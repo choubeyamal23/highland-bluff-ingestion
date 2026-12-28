@@ -165,7 +165,7 @@ public sealed partial class ServiceTests
             : null;
         await using var app = await pg.CreateAsync(demo: true, operatorSource: source);
         await app.AuthorizeAsync();
-        var first = await PostAsync(app.Client, "/ingest", new { });
+        var first = await PostAsync(app.Client, "/ingest", new { version = "v1" });
         Assert.Equal(115, first.GetProperty("new_member_facts").GetInt32());
         Assert.Equal(8, first.GetProperty("new_claim_facts").GetInt32());
         Assert.Equal(112, first.GetProperty("changed").GetInt32());
@@ -176,7 +176,7 @@ public sealed partial class ServiceTests
         var due = httpDate ? deadline : vendor.Calls[2].At.AddSeconds(2);
         Assert.Equal(due, vendor.Calls[3].At);
         var baseline = await BusinessDigestAsync(app);
-        var replay = await PostAsync(app.Client, "/ingest", new { });
+        var replay = await PostAsync(app.Client, "/ingest", new { version = "v1" });
         Assert.Equal(123, replay.GetProperty("duplicates").GetInt32());
         Assert.Equal(0, replay.GetProperty("changed").GetInt32());
         Assert.Equal(baseline, await BusinessDigestAsync(app));
@@ -184,7 +184,7 @@ public sealed partial class ServiceTests
 
         using var demo = await DemoAsync(app);
         var sandbox = await PostAsync(demo, "/ingest", new { });
-        Assert.Equal(112, sandbox.GetProperty("changed").GetInt32());
+        Assert.Equal(113, sandbox.GetProperty("changed").GetInt32());
         Assert.Equal(11, vendor.Calls.Count);
     }
 
@@ -197,7 +197,7 @@ public sealed partial class ServiceTests
         vendor.Intercept = path => path == MockVendor.MiddlePage ? new HttpResponseMessage(HttpStatusCode.BadGateway) : null;
         await using var app = await pg.CreateAsync(operatorSource: new HttpExportTransport(client, new(clock, clock.AdvanceAsync)));
         await app.AuthorizeAsync();
-        using var response = await app.Client.PostAsJsonAsync("/ingest", new { });
+        using var response = await app.Client.PostAsJsonAsync("/ingest", new { version = "v1" });
         Assert.Equal(HttpStatusCode.UnprocessableEntity, response.StatusCode);
         Assert.Equal(4, vendor.Calls.Count(c => c.Path == MockVendor.MiddlePage));
         var status = await app.Client.GetFromJsonAsync<JsonElement>("/admin/status");
@@ -206,7 +206,7 @@ public sealed partial class ServiceTests
         Assert.Equal(1, status.GetProperty("quarantine").GetArrayLength());
         Assert.Equal(0, status.GetProperty("counts").GetProperty("golden").GetInt32());
         vendor.Intercept = null;
-        await PostAsync(app.Client, "/ingest", new { });
+        await PostAsync(app.Client, "/ingest", new { version = "v1" });
         Assert.Equal(95, (await WorklistAsync(app.Client)).Count);
         Assert.Equal("[]", await app.Client.GetStringAsync("/admin/quarantine"));
     }

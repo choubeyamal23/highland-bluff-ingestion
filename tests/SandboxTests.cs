@@ -65,15 +65,15 @@ public sealed partial class ServiceTests
             new(tenantA, Access.Demo), SnapshotOf(MergeTests.Original), null, default);
         Assert.Equal("demo_fixtures_unavailable", rejected.Error);
         var seed = await PostAsync(app.Client, "/ingest", new { });
-        Assert.Equal(112, seed.GetProperty("changed").GetInt32());
+        Assert.Equal(113, seed.GetProperty("changed").GetInt32());
         foreach (var demo in new[] { a, b })
         {
             var status = await demo.GetFromJsonAsync<JsonElement>("/admin/status");
             Assert.Equal(0, status.GetProperty("run_count").GetInt32());
             var initial = await PostAsync(demo, "/ingest", new { });
-            Assert.Equal(112, initial.GetProperty("changed").GetInt32());
+            Assert.Equal(113, initial.GetProperty("changed").GetInt32());
         }
-        Assert.Equal(123, (await PostAsync(a, "/ingest", new { })).GetProperty("duplicates").GetInt32());
+        Assert.Equal(128, (await PostAsync(a, "/ingest", new { })).GetProperty("duplicates").GetInt32());
         var first = (await PostAsync(a, "/worklist", new { limit = 1 })).GetProperty("items")[0];
         var request = new
         {
@@ -110,8 +110,8 @@ public sealed partial class ServiceTests
             """);
         verify.Parameters.AddWithValue("expired", tenantA);
         Assert.True(await verify.ExecuteScalarAsync() is true);
-        Assert.Equal(95, (await WorklistAsync(b)).Count);
-        Assert.Equal(95, (await WorklistAsync(app.Client)).Count);
+        Assert.Equal(94, (await WorklistAsync(b)).Count);
+        Assert.Equal(94, (await WorklistAsync(app.Client)).Count);
     }
 
     [Fact]

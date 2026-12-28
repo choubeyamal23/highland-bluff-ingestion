@@ -97,7 +97,7 @@ public sealed partial class ServiceTests
     {
         await using var app = await pg.CreateAsync();
         await app.AuthorizeAsync();
-        await PostAsync(app.Client, "/ingest", new { });
+        await PostAsync(app.Client, "/ingest", new { version = "v1" });
         var all = await WorklistAsync(app.Client);
         Assert.Equal(95, all.Count);
         Assert.Equal(95, all.Select(Id).Distinct().Count());
@@ -116,7 +116,7 @@ public sealed partial class ServiceTests
             total += subset.Count;
         }
         Assert.Equal(all.Count, total);
-        await PostAsync(app.Client, "/ingest", new { });
+        await PostAsync(app.Client, "/ingest", new { version = "v1" });
         Assert.Equal(Canonical.Fingerprint(all), Canonical.Fingerprint(await WorklistAsync(app.Client, limit: 7)));
     }
 

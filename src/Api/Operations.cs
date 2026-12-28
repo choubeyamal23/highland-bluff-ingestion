@@ -19,10 +19,19 @@ public static class Operations
     }
 
     private static async Task<IResult> Import(IngestRequest? request, HttpContext context, FixtureFeed bundled,
-        [FromKeyedServices("operator")] FixtureFeed operatorFeed, Ingestion ingestion, CancellationToken ct)
+        [FromKeyedServices("operator")] FixtureFeed operatorFeed, Ingestion ingestion, Cutover cutover, CancellationToken ct)
     {
-        var feed = context.Store().Caller.Actor == Access.Demo ? bundled : operatorFeed;
-        var report = await ingestion.ImportScopedAsync(context.Store(), await feed.ReadAsync(ct), request?.Page, ct);
+        var demo = context.Store().Caller.Actor == Access.Demo;
+        if (!demo && cutover.Paused)
+            return Results.Conflict(new { error = "ingest_paused" });
+        var defaultMode = demo ? ExportMode.Both : cutover.Default;
+        var mode = request?.Version ?? (request?.Page is null ? defaultMode : ExportMode.V1);
+        if (!demo && !cutover.V1Enabled && mode != ExportMode.V2)
+            return Results.Conflict(new { error = "v1_disabled" });
+        if (request?.Page is not null && mode != ExportMode.V1)
+            return Results.BadRequest(new { error = "invalid_page" });
+        var feed = demo ? bundled : operatorFeed;
+        var report = await ingestion.ImportScopedAsync(context.Store(), await feed.ReadAsync(ct, mode), request?.Page, ct);
         var status = report.Status switch
         {
             "completed" => 200,

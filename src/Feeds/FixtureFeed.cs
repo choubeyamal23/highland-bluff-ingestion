@@ -7,9 +7,10 @@ namespace Highland.Feeds;
 
 public enum ExportMode { V1, V2, Both }
 
-public sealed record Cutover(bool V1Enabled)
+public sealed record Cutover(bool V1Enabled, bool Paused)
 {
     public ExportMode Default => V1Enabled ? ExportMode.Both : ExportMode.V2;
+    public const string RetirementUtc = "2026-12-28T00:00:00Z";
 }
 
 public sealed record Evidence(string Feed, int Page, int Row, string MemberId, string Hash, string Body,
@@ -23,7 +24,7 @@ public sealed record Snapshot(DateOnly Date, int Pages, List<Evidence> Facts, Li
     public bool PublicFixture => !Incomplete && BundleDigest == (Mode switch
     {
         ExportMode.V1 => "2F2C4D97E0548D2A63BB471975B0AF53B7B87FBB5123E3DFBEA258E63987A3A4",
-        ExportMode.V2 => "82E6BAB9CC58A0FBAC44026D547CEFB7F1C43248E936EFCBDE69A837E263FF5B",
+        ExportMode.V2 => "15C5F18A2D8DA619EE0E21AC1F212F9FA15F4CB7E48C906E86FDB9CB83B6C563",
         ExportMode.Both => "51F6F44D98069531C047E8E6503434EED4EA8AD8B83E9BA1C3130C124F53E278",
         _ => throw new InvalidFeed("unsupported_export")
     });
@@ -63,8 +64,7 @@ public sealed class FixtureFeed(IExportTransport transport)
         var pages = 1;
         DateOnly snapshot = default;
         using var digest = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-        if (mode != ExportMode.V2)
-            await ReadChainAsync(Metadata);
+        await ReadChainAsync(Metadata);
         if (mode != ExportMode.V1)
             await ReadChainAsync(MembersV2);
         if (!rejections.Any(r => r.Row == 0))
@@ -89,6 +89,8 @@ public sealed class FixtureFeed(IExportTransport transport)
                     if (feed == Metadata)
                     {
                         CheckDictionary(root);
+                        if (mode == ExportMode.V2)
+                            return;
                         feed = Members;
                         continue;
                     }

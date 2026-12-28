@@ -10,9 +10,10 @@ public static class GapReconciliation
 {
     public static GapResult Evaluate(Policy policy, IEnumerable<MemberFact> facts, IEnumerable<ClaimFact> claims)
     {
-        var openings = facts.Where(f => f.Snapshot.Year == policy.Year)
-            .SelectMany(f => f.Gaps.Select(g => (Measure: g, Hash: Canonical.Fingerprint(f))))
-            .ToLookup(g => g.Measure, g => g.Hash);
+        var observations = facts.Where(f => f.Snapshot.Year == policy.Year)
+            .SelectMany(f => f.Gaps.Select(g => (Measure: g, Open: true, Fact: f))
+                .Concat((f.ClosedGaps ?? []).Select(g => (Measure: g, Open: false, Fact: f))))
+            .ToLookup(g => g.Measure);
         var events = claims.Distinct().ToArray();
         var byId = events.Where(c => c.ClaimId is not null).ToLookup(c => c.ClaimId!);
         var conflicts = byId.Any(g => g.Count() > 1);
@@ -32,10 +33,20 @@ public static class GapReconciliation
 
         var closures = events.Where(c => c.ReversesClaimId is null
                 && (c.ClaimId is null || !reversed.Contains(c.ClaimId) && byId[c.ClaimId].Count() == 1))
-            .ToLookup(policy.Qualifies, Canonical.Fingerprint);
-        var evidence = openings.Where(g => Policy.Tracked(g.Key)).OrderBy(g => g.Key, StringComparer.Ordinal)
-            .Select(g => new GapEvidence(g.Key, Sorted(g), Sorted(closures[g.Key]))).ToArray();
-        return new(evidence, conflicts, openings.Any(g => !Policy.Tracked(g.Key)));
+            .ToLookup(policy.Qualifies);
+        var evidence = new List<GapEvidence>();
+        foreach (var group in observations.Where(g => Policy.Tracked(g.Key)).OrderBy(g => g.Key, StringComparer.Ordinal))
+        {
+            var openings = group.Where(o => o.Open).Select(o => o.Fact).ToArray();
+            var lastOpen = openings.Select(f => f.EffectiveAt).DefaultIfEmpty().Max();
+            var explicitClosures = group.Where(o => !o.Open && o.Fact.EffectiveAt >= lastOpen)
+                .Select(o => Canonical.Fingerprint(o.Fact));
+            // Claims have day precision only; a same-day qualifying service wins a tie.
+            var qualified = closures[group.Key].Where(c => c.ServiceDate >= DateOnly.FromDateTime(lastOpen.UtcDateTime))
+                .Select(Canonical.Fingerprint);
+            evidence.Add(new(group.Key, Sorted(openings.Select(Canonical.Fingerprint)), Sorted(explicitClosures.Concat(qualified))));
+        }
+        return new([.. evidence], conflicts, observations.Any(g => !Policy.Tracked(g.Key)));
     }
 
     private static string[] Sorted(IEnumerable<string> values) =>

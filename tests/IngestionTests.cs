@@ -117,7 +117,7 @@ public sealed partial class ServiceTests
         await app.AuthorizeAsync();
         using var incomplete = await app.Client.PostAsJsonAsync("/ingest", new { page = 1 });
         Assert.Equal(HttpStatusCode.Conflict, incomplete.StatusCode);
-        var first = await PostAsync(app.Client, "/ingest", new { });
+        var first = await PostAsync(app.Client, "/ingest", new { version = "v1" });
         Assert.Equal(115, first.GetProperty("new_member_facts").GetInt32());
         Assert.Equal(8, first.GetProperty("new_claim_facts").GetInt32());
         Assert.Equal(112, first.GetProperty("changed").GetInt32());
@@ -142,7 +142,7 @@ public sealed partial class ServiceTests
         await VerifyReplay(new { page = 2 }, 50);
         await app.RestartAsync();
         await app.AuthorizeAsync();
-        await VerifyReplay(new { }, 123);
+        await VerifyReplay(new { version = "v1" }, 123);
         var history = (await PostAsync(app.Client, "/outcomes/history", lookup)).GetProperty("items");
         Assert.Equal(1, history.GetArrayLength());
         Assert.True(history[0].GetProperty("entry_id").GetGuid() == receipt.GetProperty("entry_id").GetGuid());
@@ -157,7 +157,7 @@ public sealed partial class ServiceTests
         var empty = await other.GetFromJsonAsync<JsonElement>("/admin/status");
         Assert.Equal(0, empty.GetProperty("run_count").GetInt32());
         Assert.Equal(0, empty.GetProperty("counts").GetProperty("golden").GetInt32());
-        var independent = await PostAsync(other, "/ingest", new { });
+        var independent = await PostAsync(other, "/ingest", new { version = "v1" });
         Assert.Equal(115, independent.GetProperty("new_member_facts").GetInt32());
     }
 
@@ -265,7 +265,7 @@ public sealed partial class ServiceTests
             var blocked = await busy.Content.ReadFromJsonAsync<JsonElement>();
             Assert.Equal("ingest_busy", blocked.GetProperty("error").GetString());
             var independent = await PostAsync(other, "/ingest", new { });
-            Assert.Equal(112, independent.GetProperty("changed").GetInt32());
+            Assert.Equal(113, independent.GetProperty("changed").GetInt32());
         }
         var calls = await Task.WhenAll(Enumerable.Range(0, 6).Select(async _ =>
         {
@@ -273,10 +273,10 @@ public sealed partial class ServiceTests
             Assert.True(response.StatusCode is HttpStatusCode.OK or HttpStatusCode.Conflict);
             return await response.Content.ReadFromJsonAsync<JsonElement>();
         }));
-        Assert.Equal(115, calls.Sum(r => r.GetProperty("new_member_facts").GetInt32()));
+        Assert.Equal(120, calls.Sum(r => r.GetProperty("new_member_facts").GetInt32()));
         Assert.Equal(8, calls.Sum(r => r.GetProperty("new_claim_facts").GetInt32()));
-        Assert.Equal(112, calls.Sum(r => r.GetProperty("changed").GetInt32()));
-        Assert.Equal(95, (await WorklistAsync(app.Client)).Count);
+        Assert.Equal(113, calls.Sum(r => r.GetProperty("changed").GetInt32()));
+        Assert.Equal(94, (await WorklistAsync(app.Client)).Count);
     }
 
     [Fact]
