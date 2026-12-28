@@ -113,13 +113,18 @@ public sealed class Projection(Policy policy)
     {
         var data = new RecordSet();
         var facts = await session.QueryAsync("""
-            SELECT e.feed, e.body::text FROM evidence e WHERE e.tenant = @tenant
-                AND (e.feed <> 'safety' OR EXISTS (
-                    SELECT FROM evidence f WHERE f.tenant = e.tenant AND f.feed = 'members' AND f.source_id = e.source_id))
-            """, r => (Feed: r.GetString(0), Json: r.GetString(1)), ct);
+            SELECT e.feed, e.body::text, e.feed = 'safety' AND NOT EXISTS (
+                SELECT FROM evidence f WHERE f.tenant = e.tenant AND f.feed = 'members' AND f.source_id = e.source_id)
+            FROM evidence e WHERE e.tenant = @tenant
+            """, r => (Feed: r.GetString(0), Json: r.GetString(1), Withheld: r.GetBoolean(2)), ct);
         foreach (var fact in facts)
         {
-            if (fact.Feed is HighlandExport.Members or "safety")
+            if (fact.Withheld)
+            {
+                if (JsonSerializer.Deserialize<MemberFact>(fact.Json)!.StopMatchKey is { } key)
+                    data.UnverifiedStops.Add(key);
+            }
+            else if (fact.Feed is HighlandExport.Members or "safety")
                 data.Members.Add(JsonSerializer.Deserialize<MemberFact>(fact.Json)!);
             else if (fact.Feed == "channel")
                 data.PhoneStops.Add(JsonSerializer.Deserialize<PhoneStop>(fact.Json)!);

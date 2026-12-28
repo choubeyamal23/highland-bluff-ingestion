@@ -40,6 +40,7 @@ public static class ApiHost
         builder.Services.AddSingleton(bundled);
         builder.Services.AddKeyedSingleton("operator", operatorSource is null ? bundled : new FixtureFeed(operatorSource));
         builder.Services.AddSingleton<Projection>();
+        builder.Services.AddSingleton<SafetyEvidence>();
         builder.Services.AddSingleton<Ingestion>();
         builder.Services.AddSingleton<ServiceMetrics>();
         builder.Services.AddSingleton<ReviewSandboxes>();

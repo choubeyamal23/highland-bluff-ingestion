@@ -17,14 +17,8 @@ public sealed class MemberMerge
             throw new ArgumentException("missing_member_facts");
     }
 
-    public (string First, string Last, int Year, string Phone)? Identity(Policy policy)
-    {
-        if (FirstName is not { } first || LastName is not { } last
-            || Field("birth_year", f => f.BirthYear) is not { } year
-            || Canonical.Phone(Phone()) is not { } phone)
-            return null;
-        return (policy.NameKey(first), last.ToUpperInvariant(), year, phone);
-    }
+    public string? Identity(Policy policy) =>
+        Domain.Identity.ComparisonKey(policy, FirstName, LastName, Field("birth_year", f => f.BirthYear), Phone());
 
     public string? Sex => Field("sex", f => f.Sex);
     public string? FirstName => Field("first_name", f => f.FirstName);

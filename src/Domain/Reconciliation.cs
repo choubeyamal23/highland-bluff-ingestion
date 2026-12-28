@@ -11,6 +11,7 @@ public sealed class RecordSet
     public Dictionary<string, Guid> Separations { get; } = [];
     public HashSet<string> Confirmations { get; } = [];
     public HashSet<string> HeldAliases { get; } = [];
+    public HashSet<string> UnverifiedStops { get; } = [];
     public bool MemberFeedHold { get; set; }
     public bool ClaimsFeedHold { get; set; }
 }
@@ -41,6 +42,8 @@ public static class Reconciliation
             if (data.MemberFeedHold) holds.Add("member_feed_hold");
             if (data.ClaimsFeedHold && evidence.Length > 0) holds.Add("claims_feed_hold");
             if (aliases.Any(data.HeldAliases.Contains)) holds.Add("quarantine");
+            if (data.UnverifiedStops.Count > 0 && facts.Identity(policy) is { } key && data.UnverifiedStops.Contains(key))
+                holds.Add("unverified_alias_stop");
             if (aliases.Any(conflicts.Contains)) holds.Add("claim_conflict");
             return facts.Resolve(policy, evidence, history, group.PossibleMatches, holds,
                 data.Confirmations, separations, aliases.SelectMany(a => stops[a]).ToArray());

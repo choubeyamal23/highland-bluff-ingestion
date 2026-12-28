@@ -1,3 +1,4 @@
+using System.Net.Http.Json;
 using System.Text.Json;
 using Highland.Domain;
 using Highland.Feeds;
@@ -119,6 +120,46 @@ public sealed partial class ServiceTests
         var trusted = initial[2] with { EffectiveAt = At.AddDays(2), Snapshot = Day.AddDays(2), Phone = "2025550102" };
         await importer.ImportAsync(caller, SnapshotOf(trusted) with { Date = trusted.Snapshot }, null, default);
         Assert.True((await PostAsync(app.Client, "/precontact", new { member_id = ids[2] })).GetProperty("allowed").GetBoolean());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Withheld_new_alias_stop_blocks_only_corroborated_candidates_even_after_omission(bool deceased)
+    {
+        await using var app = await pg.CreateAsync();
+        await app.AuthorizeAsync();
+        var importer = app.Services.GetRequiredService<Ingestion>();
+        var caller = new Caller(Access.Tenant, "practice");
+        var target = Original with { FirstName = "Robert" };
+        var household = target with { MemberId = "HOUSEHOLD", LastName = "Different" };
+        await SeedAsync(app, target, household);
+        var check = new { member_id = target.MemberId };
+        Assert.True((await PostAsync(app.Client, "/precontact", check)).GetProperty("allowed").GetBoolean());
+        var failed = await RawPagesAsync(new
+        {
+            mbr_id = " unseen ", first_name = "Bob", last_name = target.LastName, birth_year = target.BirthYear,
+            phone = "(202) 555-0100", outreach_consent = deceased ? "granted" : "revoked",
+            enrollment_status = deceased ? "deceased" : "active", care_manager = "not-published"
+        }, "2026-01-11", brokenClaims: true, firstDate: Day.AddDays(1));
+        var report = await importer.ImportAsync(caller, failed, null, default);
+        Assert.Equal("failed", report.Status);
+        Assert.Equal(0, report.NewMemberFacts);
+        var member = await PostAsync(app.Client, "/members/lookup", check);
+        Assert.Contains("unverified_alias_stop", member.GetProperty("holds").EnumerateArray().Select(v => v.GetString()));
+        Assert.Equal(1, member.GetProperty("aliases").GetArrayLength());
+        Assert.Equal("team-a", member.GetProperty("care_manager").GetString());
+        Assert.Equal("granted", member.GetProperty("outreach_consent").GetString());
+        using var absent = await app.Client.PostAsJsonAsync("/members/lookup", new { member_id = "UNSEEN" });
+        Assert.Equal(System.Net.HttpStatusCode.NotFound, absent.StatusCode);
+        Assert.Equal(0, (await importer.ImportAsync(caller, failed, null, default)).Changed);
+
+        var clean = SnapshotOf(target, household) with { Date = Day.AddDays(2) };
+        await importer.ImportAsync(caller, clean, null, default);
+        Assert.Equal(household.MemberId, Id(Assert.Single(await WorklistAsync(app.Client))));
+        Assert.False((await PostAsync(app.Client, "/precontact", check)).GetProperty("allowed").GetBoolean());
+        var unaffected = await PostAsync(app.Client, "/precontact", new { member_id = household.MemberId });
+        Assert.True(unaffected.GetProperty("allowed").GetBoolean());
     }
 
     [Fact]

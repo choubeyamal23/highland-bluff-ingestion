@@ -4,17 +4,17 @@ using Highland.Domain;
 
 namespace Highland.Feeds;
 
-public static class SafetyEvidence
+public sealed class SafetyEvidence(Policy policy)
 {
     // A rejected row or an interrupted chain can still contain an independently valid stop signal.
-    public static IEnumerable<Evidence> Extract(Snapshot batch, IEnumerable<Evidence> uncommitted)
+    public IEnumerable<Evidence> Extract(Snapshot batch, IEnumerable<Evidence> uncommitted)
     {
         foreach (var row in uncommitted)
         {
             var member = JsonSerializer.Deserialize<MemberFact>(row.Body)!;
             foreach (var signal in Signals(member.MemberId, member.Snapshot, member.EffectiveAt, member.Consent,
                 member.Enrollment == Enrollment.Deceased, member.LastContact?.Outcome, member.LastContact?.At,
-                member.Phone, row.Page, row.Row))
+                member.Phone, row.Page, row.Row, member.FirstName, member.LastName, member.BirthYear))
                 yield return signal;
         }
 
@@ -46,7 +46,7 @@ public static class SafetyEvidence
         }
     }
 
-    private static IEnumerable<Evidence> FromRow(JsonElement row, DateOnly date, int page, int position)
+    private IEnumerable<Evidence> FromRow(JsonElement row, DateOnly date, int page, int position)
     {
         if (HighlandExport.MemberId(row) is not { } id)
             return [];
@@ -62,11 +62,15 @@ public static class SafetyEvidence
             _ => null
         };
         var deceased = string.Equals(Value("enrollment_status"), "deceased", StringComparison.OrdinalIgnoreCase);
-        return Signals(id, date, at, consent, deceased, outcome, time, HighlandExport.Phone(row), page, position);
+        int? year = row.TryGetProperty("birth_year", out var y) && y.ValueKind == JsonValueKind.Number
+            && y.TryGetInt32(out var n) && n > 0 && (date == default || n >= date.Year - 125 && n <= date.Year) ? n : null;
+        return Signals(id, date, at, consent, deceased, outcome, time, HighlandExport.Phone(row), page, position,
+            Canonical.Text(Value("first_name")), Canonical.Text(Value("last_name")), year);
     }
 
-    private static IEnumerable<Evidence> Signals(string id, DateOnly snapshot, DateTimeOffset at, Consent? consent,
-        bool deceased, Disposition? outcome, DateTimeOffset? time, string? phone, int page, int row)
+    private IEnumerable<Evidence> Signals(string id, DateOnly snapshot, DateTimeOffset at, Consent? consent,
+        bool deceased, Disposition? outcome, DateTimeOffset? time, string? phone, int page, int row,
+        string? first, string? last, int? year)
     {
         if (phone is not null)
         {
@@ -87,8 +91,11 @@ public static class SafetyEvidence
             ? new Contact(time.Value, outcome.Value) : null;
         if (consent is null && !deceased && contact is null)
             yield break;
+        // Corroboration can hold a candidate, but must never publish withheld demographics or link it.
+        var stopKey = consent == Consent.Revoked || deceased || contact is not null
+            ? Identity.ComparisonKey(policy, first, last, year, phone) : null;
         var signal = new MemberFact(id, snapshot, at, null, null, null, null, null, null, null, null, [],
-            contact, consent, deceased ? Enrollment.Deceased : null);
+            contact, consent, deceased ? Enrollment.Deceased : null, StopMatchKey: stopKey);
         yield return new("safety", page, row, id, Canonical.Fingerprint(signal), JsonSerializer.Serialize(signal));
     }
 }

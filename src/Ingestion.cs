@@ -13,7 +13,7 @@ public sealed record IngestReport(
     int MemberRows = 0, int ClaimRows = 0, int NewMemberFacts = 0, int NewClaimFacts = 0,
     int Duplicates = 0, int Rejected = 0, int Changed = 0);
 
-public sealed class Ingestion(Database database, Projection projection)
+public sealed class Ingestion(Database database, Projection projection, SafetyEvidence safety)
 {
     public async Task<IngestReport> ImportAsync(Caller caller, Snapshot batch, int? page, CancellationToken ct)
     {
@@ -81,7 +81,7 @@ public sealed class Ingestion(Database database, Projection projection)
             SELECT fingerprint FROM evidence WHERE tenant = @tenant AND feed = 'members' AND fingerprint = ANY(@hashes)
             """, r => r.GetString(0), ct, ("hashes", omitted.Select(f => f.Hash).ToArray()));
         var retained = known.ToHashSet();
-        var restrictions = SafetyEvidence.Extract(batch, omitted.Where(f => !retained.Contains(f.Hash))).ToArray();
+        var restrictions = safety.Extract(batch, omitted.Where(f => !retained.Contains(f.Hash))).ToArray();
         if (restrictions.Length > 0)
             await InsertFactsAsync(session, run, restrictions, ct);
         if (page is null && issues.Length == 0)

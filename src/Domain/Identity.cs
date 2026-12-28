@@ -9,6 +9,13 @@ public sealed record IdentityGroup(string[] Aliases, string[] PossibleMatches);
 
 public static class Identity
 {
+    public static string? ComparisonKey(Policy policy, string? first, string? last, int? year, string? phone)
+    {
+        if (first is null || last is null || year is null || Canonical.Phone(phone) is not { } digits)
+            return null;
+        return Canonical.Fingerprint(new { Family = policy.NameKey(first), Surname = last.ToUpperInvariant(), year, digits });
+    }
+
     public static IEnumerable<IdentityGroup> Resolve(Policy policy, IEnumerable<MemberFact> facts,
         IReadOnlyDictionary<Pair, bool> decisions)
     {

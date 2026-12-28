@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace Highland.Domain;
 
@@ -28,7 +29,8 @@ public sealed record MemberFact(
     Contact? LastContact,
     Consent? Consent,
     Enrollment? Enrollment,
-    bool InvalidRiskTier = false);
+    bool InvalidRiskTier = false,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? StopMatchKey = null);
 
 public sealed record ClaimFact(
     string MemberId,
