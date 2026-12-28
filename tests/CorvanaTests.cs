@@ -83,6 +83,36 @@ public sealed class CorvanaTests
     }
 
     [Fact]
+    public void V2_measures_close_and_reopen_per_year_without_dropping_omitted_gaps()
+    {
+        var original = MergeTests.Original;
+        var at = original.EffectiveAt.AddDays(1);
+        var closed = original with { Snapshot = original.Snapshot.AddDays(1), EffectiveAt = at,
+            Gaps = [], ClosedGaps = ["GSD"] };
+        var sameTime = closed with { Gaps = ["GSD"], ClosedGaps = null };
+        var reopened = sameTime with { EffectiveAt = at.AddHours(1) };
+        var omitted = original with { EffectiveAt = at.AddDays(2), Gaps = [] };
+        string[] Open(params MemberFact[] events) => GapReconciliation.Evaluate(MergeTests.Rules, events, []).Open;
+        Assert.Equal(["CBP"], Open(original, closed, omitted));
+        Assert.Equal(["CBP"], Open(sameTime, closed, original));
+        Assert.Equal(["CBP", "GSD"], Open(closed, reopened, original, omitted));
+        Assert.Equal(["CBP", "GSD"], Open(original, closed with { Snapshot = closed.Snapshot.AddYears(1) }));
+    }
+
+    [Fact]
+    public void V2_open_after_service_day_reopens_but_same_day_claim_wins_regardless_of_receipt()
+    {
+        var open = MergeTests.Original with { EffectiveAt = MergeTests.At.AddHours(22) };
+        var qualifying = MergeTests.Claim with { ReceivedDate = MergeTests.Day.AddMonths(3) };
+        var older = qualifying with { ServiceDate = MergeTests.Day.AddDays(-1) };
+        Assert.Equal(["GSD"], GapReconciliation.Evaluate(MergeTests.Rules, [open], [qualifying]).Open);
+        Assert.Equal(["CBP", "GSD"], GapReconciliation.Evaluate(MergeTests.Rules, [open], [older]).Open);
+        var reverse = qualifying with { ReversesClaimId = qualifying.ClaimId, ClaimId = "R" };
+        var explicitClose = open with { Gaps = [], ClosedGaps = ["CBP"] };
+        Assert.Equal(["GSD"], GapReconciliation.Evaluate(MergeTests.Rules, [open, explicitClose], [qualifying, reverse]).Open);
+    }
+
+    [Fact]
     public void Equivalent_shapes_and_padded_v2_keys_produce_the_same_canonical_event()
     {
         var before = HighlandExport.Member(JsonSerializer.Deserialize<JsonElement>("""

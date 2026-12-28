@@ -32,6 +32,7 @@ public sealed partial class ServiceTests
         Assert.Equal(41, list.Count(m => m.GetProperty("score").GetInt32() == 2));
         Assert.Equal(53, list.Count(m => m.GetProperty("score").GetInt32() == 1));
         Assert.Equal(135, list.Sum(m => m.GetProperty("open_gaps").GetArrayLength()));
+        Assert.Equal(61, list.Count(m => m.GetProperty("phone_block").ValueKind == JsonValueKind.Null));
         Assert.True(list.All(m => m.GetProperty("outreach_consent").GetString() != "revoked"
             && m.GetProperty("enrollment_status").GetString() is not ("deceased" or "disenrolled")));
         Assert.True(list.Select(Id).SequenceEqual(list.OrderByDescending(m => m.GetProperty("score").GetInt32())
@@ -92,7 +93,12 @@ public sealed partial class ServiceTests
         Assert.Equal(112, first.GetProperty("changed").GetInt32());
         var before = await WorklistAsync(app.Client);
         var affected = (await CorvanaTests.RowsAsync()).Select(r => r.GetProperty("member_id").GetString()).ToHashSet();
-        var kept = before.First(m => !affected.Contains(Id(m)));
+        var kept = before.First(m => affected.Contains(Id(m)) && m.GetProperty("phone_block").ValueKind == JsonValueKind.Null);
+        await PostAsync(app.Client, "/admin/coverage", new
+        {
+            member_id = Id(kept), care_manager = "temporary-cover",
+            starts_at = DateTimeOffset.UtcNow.AddHours(-1), ends_at = DateTimeOffset.UtcNow.AddHours(1)
+        });
         var request = new { member_id = Id(kept), idempotency_key = Guid.NewGuid(),
             outcome = "no_answer", occurred_at = "2026-01-01T00:00:00Z" };
         var saved = await PostAsync(app.Client, "/outcomes", request);
@@ -154,8 +160,42 @@ public sealed partial class ServiceTests
         await app.AuthorizeAsync();
         await PostAsync(app.Client, "/ingest", new { version = "v1" });
         Assert.Equal(baseline, await BusinessDigestAsync(app));
+        var team = await WorklistAsync(app.Client, "temporary-cover");
+        Assert.True(Assert.Single(team.Select(m => Id(m) == request.member_id)));
         Assert.Equal(saved.GetProperty("entry_id").GetGuid(), (await PostAsync(app.Client, "/outcomes", request)).GetProperty("entry_id").GetGuid());
         await CheckOverlapAsync(app.Client);
+    }
+
+    [Fact]
+    public async Task Cutover_hard_stops_deny_stale_checks_and_even_the_lead_cannot_reinstate()
+    {
+        await using var app = await pg.CreateAsync();
+        await app.AuthorizeAsync(lead: true);
+        await PostAsync(app.Client, "/ingest", new { version = "v1" });
+        var oldList = await WorklistAsync(app.Client);
+        var original = await SourceRowsAsync();
+        await PostAsync(app.Client, "/ingest", new { version = "v2" });
+        var stops = 0;
+        foreach (var row in await CorvanaTests.RowsAsync())
+        {
+            var id = row.GetProperty("member_id").GetString()!;
+            var dead = row.GetProperty("status").GetString() == "DECEASED";
+            if (!dead && row.GetProperty("consent").GetProperty("outreach").GetString() != "DENIED"
+                && (!original.TryGetValue(id, out var prior) || prior.GetProperty("outreach_consent").GetString() != "revoked"))
+                continue;
+            stops++;
+            var member = await PostAsync(app.Client, "/members/lookup", new { member_id = id });
+            var previous = oldList.FirstOrDefault(m => Id(m) == id);
+            var check = new { member_id = id, version_id = (previous.ValueKind == JsonValueKind.Undefined
+                ? member : previous).GetProperty("version_id") };
+            using var attempt = await app.Client.PostAsJsonAsync("/admin/confirm-safety",
+                new { check.member_id, version_id = member.GetProperty("version_id"), reason = "safety_confirmation" });
+            Assert.Equal(HttpStatusCode.Conflict, attempt.StatusCode);
+            var blocked = await PostAsync(app.Client, "/precontact", check);
+            Assert.Equal(dead ? "deceased" : "revoked", blocked.GetProperty("reason").GetString());
+            Assert.Equal(JsonValueKind.Null, blocked.GetProperty("phone").ValueKind);
+        }
+        Assert.Equal(3, stops);
     }
 
     [Fact]
