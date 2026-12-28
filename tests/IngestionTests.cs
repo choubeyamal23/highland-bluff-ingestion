@@ -32,6 +32,85 @@ public sealed partial class ServiceTests
     }
 
     [Fact]
+    public async Task V1_canonical_overlap_updates_one_golden_and_only_two_new_keys_grow_the_count()
+    {
+        await using var app = await pg.CreateAsync();
+        await app.AuthorizeAsync();
+        var actor = new Caller(Access.Tenant, "practice");
+        var importer = app.Services.GetRequiredService<Ingestion>();
+        var temp = Directory.CreateTempSubdirectory("highland-key-boundary");
+        try
+        {
+            File.Copy(Path.Combine(AppContext.BaseDirectory, "fixtures", "metadata.json"), Path.Combine(temp.FullName, "metadata.json"));
+            var feed = new FixtureFeed(temp.FullName);
+            Task Write(string file, object value) =>
+                File.WriteAllBytesAsync(Path.Combine(temp.FullName, file), JsonSerializer.SerializeToUtf8Bytes(value));
+            async Task<IngestReport> Import(int? page = null) =>
+                await importer.ImportAsync(actor, await feed.ReadAsync(default), page, default);
+            async Task CheckCounts(int expected)
+            {
+                var status = await app.Client.GetFromJsonAsync<JsonElement>("/admin/status");
+                var counts = status.GetProperty("counts");
+                Assert.Equal(expected, counts.GetProperty("golden").GetInt32());
+                Assert.Equal(expected, counts.GetProperty("source_ids").GetInt32());
+                Assert.Equal(0, counts.GetProperty("unmatched_claims").GetInt32());
+                await using var count = app.Source.CreateCommand("SELECT count(*) FROM aliases WHERE tenant = @tenant");
+                count.Parameters.AddWithValue("tenant", actor.Tenant);
+                Assert.Equal((long)expected, await count.ExecuteScalarAsync());
+            }
+
+            // No name, phone or birth year: only the canonical source key can join these events.
+            var first = Enumerable.Range(1, 50).Select(n => new { mbr_id = $"KEY-{n:D3}", open_gaps = new[] { "CBP" } }).ToArray();
+            const string date = "2026-02-01";
+            await Write("members_page_1.json", new { snapshot_date = date, page = 1, page_size = 50, total_pages = 1, data = first });
+            await Write("recent_claims.json", new { data = Array.Empty<object>() });
+            Assert.Equal(50, (await Import()).Changed);
+            await CheckCounts(50);
+
+            first[0] = first[0] with { mbr_id = "  key-001 " };
+            await Write("members_page_1.json", new
+            {
+                snapshot_date = date, page = 1, page_size = 50, total_pages = 2, next_page = "/v1/members?page=2", data = first
+            });
+            var change = new { mbr_id = " kEy-001  ", preferred_language = "vi", open_gaps = new[] { "GSD" } };
+            Task SecondPage(params object[] data) =>
+                Write("members_page_2.json", new { snapshot_date = date, page = 2, page_size = 50, total_pages = 2, data });
+            await SecondPage(change);
+            await Write("recent_claims.json", new
+            {
+                data = new[] { new { mbr_id = " Key-001 ", code = "cbp", service_date = date, received_date = date } }
+            });
+            var overlap = await Import();
+            Assert.Equal(1, overlap.NewMemberFacts);
+            Assert.Equal(1, overlap.Changed);
+            await CheckCounts(50);
+            var member = await PostAsync(app.Client, "/members/lookup", new { member_id = "  keY-001 " });
+            Assert.Equal(1, member.GetProperty("aliases").GetArrayLength());
+            Assert.Equal("vi", member.GetProperty("preferred_language").GetString());
+            Assert.Equal(["GSD"], member.GetProperty("open_gaps").EnumerateArray().Select(g => g.GetString()));
+            Assert.Equal(["CBP"], member.GetProperty("closed_gaps").EnumerateArray().Select(g => g.GetString()));
+
+            await SecondPage(change, new { mbr_id = "KEY-051" }, new { mbr_id = " key-052 " });
+            var mixed = await Import();
+            Assert.Equal(2, mixed.NewMemberFacts);
+            Assert.Equal(2, mixed.Changed);
+            await CheckCounts(52);
+            var stored = await BusinessDigestAsync(app);
+            Assert.Equal(0, (await Import(2)).Changed);
+            Assert.Equal(0, (await Import()).Changed);
+            Assert.Equal(stored, await BusinessDigestAsync(app));
+            await CheckCounts(52);
+            using var other = await app.SecondTenantAsync();
+            using var absent = await other.PostAsJsonAsync("/members/lookup", new { member_id = "KEY-001" });
+            Assert.Equal(HttpStatusCode.NotFound, absent.StatusCode);
+        }
+        finally
+        {
+            temp.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
     public async Task Whole_snapshot_and_page_replay_preserve_versions_aliases_and_business_state_across_restart()
     {
         await using var app = await pg.CreateAsync();

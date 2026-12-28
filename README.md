@@ -75,6 +75,8 @@ Wait for readiness, then use the quick start with the localhost base. For the pe
 
 With .NET 10 SDK and Docker running, `dotnet test .\Highland.slnx -c Release` runs domain tests and HTTP integration tests against disposable PostgreSQL 17, not the hosted database. `--filter "Category!=Postgres"` runs only the file and domain cases. No vendor or hosted credentials are needed.
 
+**Identity invariant:** every adapter must pass source IDs, including claim keys, through `Canonical.Id` before hashing or matching. [The v1 overlap test](tests/IngestionTests.cs) imports raw paged JSON without demographic match keys: 50 golden records stay 50 after a padded/mixed-case update and claim, then become 52 for two genuine additions. Exact page and full replays preserve versions. New formats should map to the same canonical facts; this implementation assumes no unreleased schema.
+
 ## API contract
 
 `GET /`, `/health`, `/ready`, Swagger assets and the OpenAPI spec, the optional sandbox entry point and the operator key exchange are public routes. Everything else requires a session bearer. JSON uses snake case. **No query strings or identifiers in paths.** Use a JSON object for data POSTs. Invalid bodies return 400, bad/expired sessions 401, unauthorized safety decisions 403, absent or out-of-scope resources 404, conflicts 409. Responses are non-cacheable.
