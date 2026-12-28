@@ -19,7 +19,8 @@ public static class Status
                     count(*) FILTER (WHERE score = 0 AND consent IS DISTINCT FROM 'Revoked') AS non_revoked_gap_free,
                     count(*) FILTER (WHERE manager IS NULL) AS unassigned,
                     count(*) FILTER (WHERE cardinality(holds) > 0) AS held,
-                    count(*) FILTER (WHERE cardinality(reviews) > 0) AS needing_review
+                    (SELECT count(DISTINCT member_id) FROM reviews
+                        WHERE tenant = @tenant AND measure_year = @year) AS needing_review
                 FROM routed_members WHERE tenant = @tenant AND measure_year = @year
             ), source AS (
                 SELECT count(DISTINCT source_id) FILTER (WHERE feed = 'members') AS source_ids,
@@ -37,6 +38,8 @@ public static class Status
                 'measure_year', @year,
                 'runs', coalesce((SELECT jsonb_agg(history ORDER BY started_at DESC) FROM history), '[]'),
                 'run_count', (SELECT count(*) FROM ingest_runs WHERE tenant = @tenant),
+                'latest_full_snapshot', (SELECT max(snapshot_date) FROM ingest_runs
+                    WHERE tenant = @tenant AND requested_page IS NULL AND status = 'completed'),
                 'last_error', (SELECT jsonb_build_object('code', error_code, 'at', finished_at)
                     FROM ingest_runs WHERE tenant = @tenant AND error_code IS NOT NULL ORDER BY started_at DESC LIMIT 1),
                 'counts', (SELECT to_jsonb(totals) FROM totals) || (SELECT to_jsonb(source) FROM source)

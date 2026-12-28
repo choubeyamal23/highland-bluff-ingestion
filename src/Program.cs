@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Highland;
@@ -37,6 +38,7 @@ public static class ApiHost
         builder.Services.AddSingleton(new FixtureFeed(Path.Combine(AppContext.BaseDirectory, "fixtures")));
         builder.Services.AddSingleton<Projection>();
         builder.Services.AddSingleton<Ingestion>();
+        builder.Services.AddSingleton<ServiceMetrics>();
         builder.Services.AddRateLimiter(options =>
         {
             options.OnRejected = (context, _) =>
@@ -63,6 +65,7 @@ public static class ApiHost
             readiness = "GET /ready",
             authentication = "POST /auth/token with Authorization: Bearer <reviewer key>. Use the returned access_token as Bearer for 15 minutes.",
             start = "POST /ingest with {} to load the bundled synthetic export. GET /admin/status for run history and counts.",
+            operations = "POST /admin/reviews with {}, POST /admin/provenance with member_id, GET /admin/audit and /admin/quarantine.",
             worklist = "GET /managers, then POST /worklist with optional care_manager, language, limit (1-50), after (previous next).",
             members = "POST /members/lookup with member_id, /members/search with term, /precontact with member_id before any phone outreach. Synthetic data: never call.",
             outcomes = "POST /outcomes with member_id, idempotency_key (UUID), outcome and occurred_at (ISO with offset); POST /outcomes/history with member_id.",
@@ -79,23 +82,9 @@ public static class ApiHost
         app.MapOutcomes();
         app.MapCoverage();
         app.MapReviews();
-        app.MapPost("/ingest", async (IngestRequest? request, HttpContext context, FixtureFeed feed,
-            Ingestion ingestion, CancellationToken ct) =>
-        {
-            var report = await ingestion.ImportAsync(context.Caller(), await feed.ReadAsync(ct), request?.Page, ct);
-            var status = report.Status switch
-            {
-                "completed" => 200,
-                "rejected" => report.Error == "invalid_page" ? 400 : 409,
-                _ => 422
-            };
-            return Results.Json(report, statusCode: status);
-        });
-        app.MapGet("/admin/status", async (Database db, HttpContext context, CancellationToken ct) =>
-        {
-            await using var session = await db.OpenAsync(context.Caller(), ct);
-            return Results.Content(await Status.ReadAsync(session, ct), "application/json");
-        });
+        app.MapOperations();
+        app.MapGet("/metrics", (ServiceMetrics metrics, HttpContext context, Database db, CancellationToken ct) =>
+            metrics.RenderAsync(context, db, ct));
         return app;
     }
 
@@ -103,6 +92,7 @@ public static class ApiHost
 
     private static async Task ProtectRequest(HttpContext context, RequestDelegate next)
     {
+        var started = Stopwatch.GetTimestamp();
         context.Response.Headers.CacheControl = "no-store";
         try
         {
@@ -145,6 +135,10 @@ public static class ApiHost
             Console.Error.WriteLine($"request_failed status={status} code={reason}");
             context.Response.StatusCode = status;
             await context.Response.WriteAsJsonAsync(new { error = status < 500 ? "invalid_request" : "unavailable" });
+        }
+        finally
+        {
+            context.RequestServices.GetRequiredService<ServiceMetrics>().Record(context, started);
         }
     }
 }

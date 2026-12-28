@@ -1,6 +1,7 @@
 using System.Text.Json;
 using Highland.Domain;
 using Highland.Feeds;
+using Npgsql;
 
 namespace Highland.Storage;
 
@@ -93,6 +94,10 @@ public sealed class Projection(Policy policy)
             """, ct, ("names", JsonSerializer.Serialize(names)));
     }
 
+    internal static OutcomeFact ReadOutcome(NpgsqlDataReader r) =>
+        new(r.GetString(0), new(r.GetFieldValue<DateTimeOffset>(1), Enum.Parse<Disposition>(r.GetString(2))),
+            r.IsDBNull(3) ? null : r.GetString(3));
+
     private static async Task<RecordSet> LoadAsync(TenantSession session, CancellationToken ct)
     {
         var data = new RecordSet();
@@ -108,8 +113,7 @@ public sealed class Projection(Policy policy)
         }
         data.Outcomes.AddRange(await session.QueryAsync("""
             SELECT source_id, occurred_at, disposition, phone FROM outcomes WHERE tenant = @tenant
-            """, r => new OutcomeFact(r.GetString(0), new(r.GetFieldValue<DateTimeOffset>(1),
-                Enum.Parse<Disposition>(r.GetString(2))), r.IsDBNull(3) ? null : r.GetString(3)), ct));
+            """, ReadOutcome, ct));
         var choices = await session.QueryAsync("""
             SELECT left_id, right_id, linked FROM current_identity WHERE tenant = @tenant
             """, r => (Pair: new Pair(r.GetString(0), r.GetString(1)), Linked: r.GetBoolean(2)), ct);

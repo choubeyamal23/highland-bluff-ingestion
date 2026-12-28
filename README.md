@@ -59,6 +59,10 @@ With .NET 10 SDK and Docker running, `dotnet test .\Highland.slnx -c Release` ru
 | `GET /session` | Current tenant and actor. |
 | `POST /ingest` | `{}` loads the bundled snapshot and claims; `{"page":2}` replays one member page after a complete run. Busy writers return 409. Partial or failed input returns 422 with safe codes. |
 | `GET /admin/status` | Last 20 runs, run count, source vs golden counts, queue counts, active quarantine, most recent historical error. `changed` counts projected updates and retired records, not input rows. |
+| `GET /admin/audit` | Latest 100 committed actions with role, tenant, timestamp, result and opaque reference. No raw member data. |
+| `GET /admin/quarantine` | Oldest 100 active dead letters with code, scope, timestamps and reference. Payloads stay in PostgreSQL; correct the bundled files and replay a full ingest. |
+| `GET /metrics` | Tenant-scoped Prometheus text: database counts, latest full snapshot age vs last ingest transaction time, successful HTTP latency buckets and separate failures. Timings reset on restart. No vendor throttling is simulated. |
+| `POST /admin/provenance` | `member_id`: aliases, field and gap evidence hashes, source page/row references, outcome references and link decisions. Bounded to 200 facts, 200 outcomes and 50 decisions. |
 | `POST /members/lookup` | `member_id` accepts any current alias. Returns the golden ID, aliases, version, gap state, assignment and contact flags. |
 | `POST /members/search` | `term`: ID or name prefix (including current alias names), or exact current normalized phone. One result per golden record. Optional `limit`, `after`. |
 | `GET /managers` | Current routing groups and listed counts. |
