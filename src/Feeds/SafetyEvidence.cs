@@ -23,29 +23,37 @@ public sealed class SafetyEvidence(Policy policy)
         {
             if (issue.Reason == "invalid_json")
                 continue;
-            var v2 = issue.Feed == HighlandExport.MembersV2;
             using var payload = JsonDocument.Parse(issue.Payload);
             var root = payload.RootElement;
             if (issue.Row > 0)
             {
-                foreach (var signal in FromRow(root, batch.Date, issue.Page, issue.Row, v2))
-                    yield return signal with { SchemaVersion = v2 ? 2 : 1 };
+                foreach (var signal in RecognizedStops(root, batch.Date, issue.Page, issue.Row))
+                    yield return signal;
             }
             else if (root.ValueKind == JsonValueKind.Object && root.TryGetProperty("data", out var rows)
                 && rows.ValueKind == JsonValueKind.Array)
             {
-                // Never borrow another page's date. An undated stop sorts before dated facts
-                // so a permissive winner still requires explicit safety confirmation.
+                // Never borrow another page's date, even if this page arrived on the wrong route.
                 DateOnly date = default;
                 if (root.TryGetProperty("snapshot_date", out var value) && value.ValueKind == JsonValueKind.String)
                     DateOnly.TryParseExact(value.GetString(), "yyyy-MM-dd", CultureInfo.InvariantCulture,
                         DateTimeStyles.None, out date);
                 var position = 0;
                 foreach (var row in rows.EnumerateArray())
-                    foreach (var signal in FromRow(row, date, issue.Page, ++position, v2))
-                        yield return signal with { SchemaVersion = v2 ? 2 : 1 };
+                    foreach (var signal in RecognizedStops(row, date, issue.Page, ++position))
+                        yield return signal;
             }
         }
+    }
+
+    private IEnumerable<Evidence> RecognizedStops(JsonElement row, DateOnly date, int page, int position)
+    {
+        // The requested resource is not proof of the rejected payload's schema.
+        // Each parser requires its own normalized key and emits restrictive evidence only.
+        foreach (var signal in FromRow(row, date, page, position, v2: false))
+            yield return signal;
+        foreach (var signal in FromRow(row, date, page, position, v2: true))
+            yield return signal with { SchemaVersion = 2 };
     }
 
     private IEnumerable<Evidence> FromRow(JsonElement row, DateOnly date, int page, int position, bool v2)

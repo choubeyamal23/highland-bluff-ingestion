@@ -111,7 +111,8 @@ public sealed class FixtureFeed(IExportTransport transport)
                         }
                         var next = page < total ? $"/{(v2 ? "v2" : "v1")}/members?page={page + 1}" : null;
                         var size = Number(root, "page_size") ?? (v2 ? PageSize : 0);
-                        if (v2 && Number(root, "schema_version") != 2)
+                        var version = Number(root, "schema_version");
+                        if (v2 ? version != 2 : version is not (null or 1))
                             throw new InvalidFeed("unsupported_schema_version");
                         if (total is < 1 or > MaxPages || Number(root, "page") != page || size != PageSize
                             || Number(root, "total_pages") != total || !v2 && Date(root, "snapshot_date") != snapshot

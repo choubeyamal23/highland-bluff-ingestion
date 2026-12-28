@@ -4,7 +4,7 @@ using Npgsql;
 
 namespace Highland;
 
-public sealed class Database(IConfiguration configuration, Policy policy) : BackgroundService
+public sealed class Database(IConfiguration configuration, Policy policy, Projection projection) : BackgroundService
 {
     private readonly NpgsqlDataSource? source = Configure(configuration);
     private volatile bool migrated;
@@ -107,6 +107,25 @@ public sealed class Database(IConfiguration configuration, Policy policy) : Back
         cmd.Parameters.AddWithValue("key", policy.ProjectionKey);
         if (await cmd.ExecuteScalarAsync(ct) is not true)
             return false;
+        // Stage 2 could release a historical opt-out or death after manual confirmation.
+        // Re-evaluate only stores with approvals, atomically before this process can serve requests.
+        cmd.CommandText = """
+            INSERT INTO schema_migrations (name) VALUES ('012_absolute_stops') ON CONFLICT DO NOTHING
+            """;
+        if (await cmd.ExecuteNonQueryAsync(ct) == 1)
+        {
+            cmd.CommandText = "SELECT DISTINCT tenant FROM safety_confirmations ORDER BY tenant";
+            var tenants = new List<string>();
+            await using (var reader = await cmd.ExecuteReaderAsync(ct))
+                while (await reader.ReadAsync(ct))
+                    tenants.Add(reader.GetString(0));
+            foreach (var tenant in tenants)
+            {
+                var session = Bind(connection, new Caller(tenant, "policy_upgrade"));
+                await session.LockAsync(ct);
+                await projection.RefreshAsync(session, ct);
+            }
+        }
         await transaction.CommitAsync(ct);
         return true;
     }
