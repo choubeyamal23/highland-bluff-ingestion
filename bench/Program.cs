@@ -55,7 +55,7 @@ async Task SeedAsync(TestService service)
         var data = new RecordSet();
         data.Members.Add(fact);
         var state = Reconciliation.Build(policy, data).Single();
-        return new { bucket, state, score = state.Score, listed = state.Listed, consent = state.Consent.ToString(),
+        return new { bucket, state, card = state.Card, score = state.Score, listed = state.Listed, consent = state.Consent.ToString(),
             enrollment = state.Enrollment.ToString(), reviews = state.ReviewReasons, phone = state.Phone };
     }));
     var sql = await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, "Seed.sql"));
@@ -98,7 +98,7 @@ async Task SeedAsync(TestService service)
 
 static async Task<bool> RunAsync(HttpClient client, int seconds, int managers, int rows, string phase)
 {
-    string[] routes = ["/members/lookup", "/worklist", "/precontact"];
+    string[] routes = ["/members/lookup", "/worklist", "/precontact", "first", "after_score_2", "after_score_1", "sparse", "empty"];
     var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
     var clock = new Stopwatch();
     var tasks = Enumerable.Range(0, 100).Select(Worker).ToArray();
@@ -113,33 +113,45 @@ static async Task<bool> RunAsync(HttpClient client, int seconds, int managers, i
         var timings = runs.SelectMany(run => run[operation].Times).Order().ToArray();
         var failures = runs.Sum(run => run[operation].Failures);
         var p95 = timings.Length == 0 ? double.NaN : timings[(int)Math.Ceiling(0.95 * timings.Length) - 1];
-        Console.WriteLine($"{phase} route={routes[operation]} successes={timings.Length} failures={failures} p95_ms={p95:F2}");
-        completed += timings.Length;
-        success &= failures == 0 && timings.Length > 0;
+        var passed = failures == 0 && timings.Length > 0 && p95 < 200;
+        var gateResult = phase == "warmup" ? "not_scored" : passed ? "pass" : "fail";
+        Console.WriteLine($"{phase} route={routes[operation]} successes={timings.Length} failures={failures} p95_ms={p95:F2} gate={gateResult}");
+        if (operation < 3)
+            completed += timings.Length;
+        success &= phase == "warmup" ? failures == 0 : passed;
     }
     Console.WriteLine($"{phase} seconds={clock.Elapsed.TotalSeconds:F2} successful_rps={completed / clock.Elapsed.TotalSeconds:F1}");
     return success;
 
     async Task<Sample[]> Worker(int index)
     {
-        Sample[] samples = [new(), new(), new()];
+        var samples = routes.Select(_ => new Sample()).ToArray();
         var random = new Random(7919 + index);
         var round = index;
         await gate.Task;
         while (clock.Elapsed.TotalSeconds < seconds)
         {
-            var operation = round++ % routes.Length;
+            var operation = round++ % 3;
             var id = $"LOAD-{random.Next(1, rows + 1):D7}";
             var manager = random.Next(managers);
-            var cursor = random.Next(managers, rows / 2) / managers * managers + manager;
-            while (cursor % 101 >= 36)
+            var scenario = random.Next(10) switch { < 3 => 3, < 6 => 4, < 8 => 5, 8 => 6, _ => 7 };
+            var managerName = scenario switch { 6 => "sparse", 7 => "empty", _ => $"unit-{manager}" };
+            var expected = scenario switch { 6 => 1, 7 => 0, _ => 50 };
+            var score = scenario == 5 ? 1 : 2;
+            var cursor = random.Next(rows / 4, 3 * rows / 4) / managers * managers + manager;
+            while (score == 2 ? cursor % 101 >= 36 : cursor % 101 is < 36 or >= 85)
                 cursor += managers;
             object body = operation == 1
-                ? new { care_manager = $"unit-{manager}", limit = 50,
-                    after = random.Next(2) == 0 ? null : new { score = 2, member_id = $"LOAD-{cursor:D7}" } }
+                ? new { care_manager = managerName, limit = 50,
+                    after = scenario is 4 or 5 ? new { score, member_id = $"LOAD-{cursor:D7}" } : null }
                 : new { member_id = id };
 
-            var sample = samples[operation];
+            void Record(double? elapsed)
+            {
+                samples[operation].Record(elapsed);
+                if (operation == 1)
+                    samples[scenario].Record(elapsed);
+            }
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
             var started = Stopwatch.GetTimestamp();
             try
@@ -148,7 +160,7 @@ static async Task<bool> RunAsync(HttpClient client, int seconds, int managers, i
                 var elapsed = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
                 if (!response.IsSuccessStatusCode)
                 {
-                    sample.Failures++;
+                    Record(null);
                     continue;
                 }
                 using var doc = JsonDocument.Parse(await response.Content.ReadAsByteArrayAsync(timeout.Token));
@@ -156,17 +168,16 @@ static async Task<bool> RunAsync(HttpClient client, int seconds, int managers, i
                 bool valid = operation switch
                 {
                     0 => result.GetProperty("member_id").GetString() == id,
-                    1 => result.GetProperty("items").GetArrayLength() == 50
+                    1 => result.GetProperty("items").GetArrayLength() == expected
                         && result.GetProperty("items").EnumerateArray().All(m =>
-                            m.GetProperty("care_manager").GetString() == $"unit-{manager}"),
+                            m.GetProperty("care_manager").GetString() == managerName),
                     _ => result.GetProperty("allowed").ValueKind is JsonValueKind.True or JsonValueKind.False
                 };
-                if (valid) sample.Times.Add(elapsed);
-                else sample.Failures++;
+                Record(valid ? elapsed : null);
             }
             catch (Exception error) when (error is HttpRequestException or OperationCanceledException or JsonException)
             {
-                sample.Failures++;
+                Record(null);
             }
         }
         return samples;
@@ -176,5 +187,10 @@ static async Task<bool> RunAsync(HttpClient client, int seconds, int managers, i
 sealed class Sample
 {
     public List<double> Times { get; } = [];
-    public int Failures { get; set; }
+    public int Failures { get; private set; }
+    public void Record(double? milliseconds)
+    {
+        if (milliseconds.HasValue) Times.Add(milliseconds.Value);
+        else Failures++;
+    }
 }
