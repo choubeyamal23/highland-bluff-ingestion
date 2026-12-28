@@ -5,6 +5,7 @@ using Npgsql;
 namespace Highland;
 
 public sealed record Caller(string Tenant, string Actor);
+public sealed record SessionGrant(string AccessToken, string TokenType, int ExpiresIn);
 
 public sealed class Access(Database database, IConfiguration config)
 {
@@ -60,7 +61,7 @@ public sealed class Access(Database database, IConfiguration config)
         cmd.Parameters.AddWithValue("actor", actor);
         cmd.Parameters.AddWithValue("lifetime", TimeSpan.FromSeconds(LifetimeSeconds));
         await cmd.ExecuteNonQueryAsync(ct);
-        return Results.Ok(new { access_token = token, token_type = "Bearer", expires_in = LifetimeSeconds });
+        return Results.Ok(new SessionGrant(token, "Bearer", LifetimeSeconds));
     }
 
     public async Task<Caller?> ValidateAsync(HttpRequest request, CancellationToken ct)

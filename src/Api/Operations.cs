@@ -8,7 +8,7 @@ public static class Operations
 {
     public static void MapOperations(this WebApplication app)
     {
-        app.MapPost("/ingest", Import);
+        app.MapPost("/ingest", Import).Produces<IngestReport>().Produces<IngestReport>(422);
         app.MapGet("/admin/status", async (Database db, HttpContext context, CancellationToken ct) =>
         {
             await using var session = await db.OpenAsync(context.Caller(), ct);

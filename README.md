@@ -6,9 +6,22 @@ ASP.NET Core 10 and PostgreSQL. One seeded Highland Bluff Health Partners ACO te
 
 [Railway service](https://highland-api-production.up.railway.app) | [Liveness](https://highland-api-production.up.railway.app/health) | [Readiness](https://highland-api-production.up.railway.app/ready)
 
-**No operator key is needed for an enabled review sandbox.** Check `sandbox_enabled` at `/`. `POST /demo/session` without credentials or a body creates a **new empty, isolated tenant** for 15 minutes. Keep its bearer in memory and use it throughout; a second session cannot resume the first. Only the exact five public synthetic fixtures can be imported. Use HTTPS outside localhost. Don't log headers, request bodies or member responses.
+**No operator key is needed on the hosted review sandbox.** `POST /demo/session` without credentials or a body creates a **new empty, isolated tenant** for 15 minutes. Keep its bearer in memory and use it throughout; a second session cannot resume the first. Only the exact five public synthetic fixtures can be imported. Use HTTPS outside localhost. Don't log headers, request bodies or member responses.
 
-PowerShell walkthrough (prints only health and aggregate results):
+### Swagger UI
+
+[Hosted Swagger UI](https://highland-api-production.up.railway.app/swagger/index.html) | [Hosted OpenAPI JSON](https://highland-api-production.up.railway.app/swagger/v1/swagger.json) | [Local Swagger UI](http://127.0.0.1:8080/swagger/index.html) | [Local OpenAPI JSON](http://127.0.0.1:8080/swagger/v1/swagger.json)
+
+1. Open Swagger UI. Expand **POST /demo/session**, click **Try it out**, then **Execute** without a body or credentials. Copy only the returned `access_token`. Click **Authorize**, paste it **without** the `Bearer` prefix, authorize and close. Use this one session throughout. Never enter an operator credential in Swagger.
+2. Execute **POST /ingest** twice with `{}`. Check `GET /admin/status` for 112 golden records and `duplicates=123`, `changed=0` on replay. Execute **POST /worklist** with `{}`. For one team, copy a returned `care_manager` into the JSON body as `care_manager`.
+3. Copy one returned `member_id` into the JSON body examples for `/members/lookup` and `/precontact`, and use it as `term` for `/members/search`. Do not put IDs in URLs. Inspect `allowed` and `reason`; **do not place a call**.
+4. In **POST /outcomes**, replace `PASTE_MEMBER_ID`, keep `no_answer`, the generated UUID and UTC time, then execute the same body twice. Expect 201 then 200 with the same `entry_id`. Read `/outcomes/history` using that member ID and check `/admin/status` for one outcome.
+
+The UI and spec are served locally by Swashbuckle, without a CDN or external validator. Authorization is not persisted. A page reload forgets the token. An expired token returns 401; start a new sandbox and re-ingest. The Swagger page is API documentation, not a worklist UI.
+
+### PowerShell alternative
+
+This walkthrough prints only health and aggregate results:
 
 ```powershell
 $base = 'https://highland-api-production.up.railway.app'  # or http://127.0.0.1:8080
@@ -64,7 +77,7 @@ With .NET 10 SDK and Docker running, `dotnet test .\Highland.slnx -c Release` ru
 
 ## API contract
 
-`GET /`, `/health`, `/ready`, the optional sandbox entry point and the operator key exchange are public routes. Everything else requires a session bearer. JSON uses snake case. **No query strings or identifiers in paths.** Use a JSON object for data POSTs. Invalid bodies return 400, bad/expired sessions 401, unauthorized safety decisions 403, absent or out-of-scope resources 404, conflicts 409. Responses are non-cacheable.
+`GET /`, `/health`, `/ready`, Swagger assets and the OpenAPI spec, the optional sandbox entry point and the operator key exchange are public routes. Everything else requires a session bearer. JSON uses snake case. **No query strings or identifiers in paths.** Use a JSON object for data POSTs. Invalid bodies return 400, bad/expired sessions 401, unauthorized safety decisions 403, absent or out-of-scope resources 404, conflicts 409. Responses are non-cacheable.
 
 | Route | Request and behavior |
 |---|---|
