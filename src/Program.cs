@@ -1,0 +1,112 @@
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using Highland;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.RateLimiting;
+using Npgsql;
+
+await ApiHost.Build(args).RunAsync();
+
+public static class ApiHost
+{
+    public static WebApplication Build(string[] args)
+    {
+        var builder = WebApplication.CreateBuilder(args);
+        // Default hosting diagnostics include request targets and exception text.
+        builder.Logging.ClearProviders();
+        builder.WebHost.UseUrls($"http://0.0.0.0:{builder.Configuration["PORT"] ?? "8080"}");
+        builder.WebHost.ConfigureKestrel(o => o.Limits.MaxRequestBodySize = 16_384);
+        builder.Services.ConfigureHttpJsonOptions(o =>
+        {
+            o.SerializerOptions.PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower;
+            o.SerializerOptions.UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow;
+        });
+        builder.Services.Configure<RouteHandlerOptions>(o => o.ThrowOnBadRequest = true);
+        builder.Services.AddSingleton<Database>();
+        builder.Services.AddHostedService(sp => sp.GetRequiredService<Database>());
+        builder.Services.AddSingleton<Access>();
+        builder.Services.AddRateLimiter(options =>
+        {
+            options.OnRejected = (context, _) =>
+            {
+                context.HttpContext.Response.StatusCode = 429;
+                context.HttpContext.Response.Headers.RetryAfter = "1";
+                return ValueTask.CompletedTask;
+            };
+            options.AddFixedWindowLimiter("exchange", o =>
+            {
+                o.Window = TimeSpan.FromSeconds(1);
+                o.PermitLimit = 5;
+            });
+        });
+
+        var app = builder.Build();
+        app.UseRouting();
+        app.UseRateLimiter();
+        app.Use(ProtectRequest);
+        app.MapGet("/", () => Results.Ok(new
+        {
+            service = "Highland Bluff member service",
+            health = "GET /health",
+            readiness = "GET /ready",
+            authentication = "POST /auth/token with Authorization: Bearer <reviewer key>. Use the returned access_token as Bearer for 15 minutes.",
+            privacy = "Use JSON request bodies, never URL parameters."
+        })).AllowAnonymous();
+        app.MapGet("/health", () => Results.Ok(new { status = "alive" })).AllowAnonymous();
+        app.MapGet("/ready", async (Database db, Access auth, CancellationToken ct) =>
+            auth.Configured && await db.ReadyAsync(ct)
+                ? Results.Ok(new { status = "ready" }) : Results.StatusCode(503)).AllowAnonymous();
+        app.MapPost("/auth/token", (Access auth, HttpRequest request, CancellationToken ct) =>
+            auth.ExchangeAsync(request, ct)).AllowAnonymous().RequireRateLimiting("exchange");
+        app.MapGet("/session", (HttpContext context) => context.Caller());
+        return app;
+    }
+
+    public static Caller Caller(this HttpContext context) => (Caller)context.Items[typeof(Caller)]!;
+
+    private static async Task ProtectRequest(HttpContext context, RequestDelegate next)
+    {
+        context.Response.Headers.CacheControl = "no-store";
+        try
+        {
+            if (context.Request.QueryString.HasValue)
+            {
+                context.Response.StatusCode = 400;
+                return;
+            }
+            if (context.GetEndpoint()?.Metadata.GetMetadata<IAllowAnonymous>() is null)
+            {
+                var auth = context.RequestServices.GetRequiredService<Access>();
+                if (!auth.Configured || !context.RequestServices.GetRequiredService<Database>().Initialized)
+                {
+                    context.Response.StatusCode = 503;
+                    return;
+                }
+                var caller = await auth.ValidateAsync(context.Request, context.RequestAborted);
+                if (caller is null)
+                {
+                    context.Response.StatusCode = 401;
+                    return;
+                }
+                context.Items[typeof(Caller)] = caller;
+            }
+            await next(context);
+        }
+        catch (OperationCanceledException) when (context.RequestAborted.IsCancellationRequested)
+        {
+            context.Abort();
+        }
+        catch (Exception error) when (!context.Response.HasStarted)
+        {
+            var status = error switch
+            {
+                BadHttpRequestException bad => bad.StatusCode,
+                NpgsqlException or TimeoutException => 503,
+                _ => 500
+            };
+            Console.Error.WriteLine($"request_failed status={status}");
+            context.Response.StatusCode = status;
+            await context.Response.WriteAsJsonAsync(new { error = status < 500 ? "invalid_request" : "unavailable" });
+        }
+    }
+}

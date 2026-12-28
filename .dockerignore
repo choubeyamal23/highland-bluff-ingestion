@@ -1,0 +1,9 @@
+*
+!src/
+!src/**
+!fixtures/
+!fixtures/*.json
+**/bin/
+**/obj/
+**/*.user
+**/.env*
