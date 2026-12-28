@@ -39,7 +39,7 @@ public sealed class MergeTests
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public void Safety_ties_exclude_and_late_conflicts_hold_without_overwriting(bool revoked)
+    public void Opt_out_and_death_win_even_against_a_later_permissive_event(bool revoked)
     {
         var unsafeFact = revoked ? Original with { Consent = Consent.Revoked }
             : Original with { Enrollment = Enrollment.Deceased };
@@ -50,9 +50,11 @@ public sealed class MergeTests
 
         var newer = Original with { EffectiveAt = At.AddMinutes(1) };
         var held = Merge([newer, unsafeFact]);
-        Assert.Equal(Consent.Granted, held.Consent);
-        Assert.Equal(Enrollment.Active, held.Enrollment);
-        Assert.Contains("safety_confirmation", held.Holds);
+        Assert.Equal(unsafeFact.Consent, held.Consent);
+        Assert.Equal(unsafeFact.Enrollment, held.Enrollment);
+        Assert.Contains(revoked ? "consent_conflict" : "death_conflict", held.Holds);
+        Assert.Null(held.SafetyBasis);
+        Assert.Equal(revoked ? "revoked" : "deceased", held.PhoneBlock(At, Rules));
         Assert.False(held.Listed);
         Assert.Equal(Canonical.Fingerprint(held), Canonical.Fingerprint(Merge([unsafeFact, newer])));
     }

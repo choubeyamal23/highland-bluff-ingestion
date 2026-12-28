@@ -63,10 +63,10 @@ public sealed partial class ServiceTests
     }
 
     [Theory]
-    [InlineData("2026-01-12", "revoked")]
-    [InlineData("2026-01-08", "safety_hold")]
-    [InlineData("not-a-date", "safety_hold")]
-    public async Task Contradictory_page_uses_its_own_safety_date_or_remains_held(string date, string expected)
+    [InlineData("2026-01-12")]
+    [InlineData("2026-01-08")]
+    [InlineData("not-a-date")]
+    public async Task Contradictory_page_keeps_its_own_safety_date_and_never_loses_a_stop(string date)
     {
         await using var app = await pg.CreateAsync();
         await app.AuthorizeAsync();
@@ -79,7 +79,10 @@ public sealed partial class ServiceTests
         var later = Original with { Snapshot = Day.AddDays(1), EffectiveAt = At.AddDays(1) };
         await importer.ImportAsync(caller, SnapshotOf(later) with { Date = later.Snapshot }, null, default);
         var check = await PostAsync(app.Client, "/precontact", new { member_id = Original.MemberId });
-        Assert.Equal(expected, check.GetProperty("reason").GetString());
+        Assert.Equal("revoked", check.GetProperty("reason").GetString());
+        var trace = await PostAsync(app.Client, "/admin/provenance", new { member_id = Original.MemberId });
+        var stop = Assert.Single(trace.GetProperty("sources").EnumerateArray(), e => e.GetProperty("feed").GetString() == "safety");
+        Assert.StartsWith(date == "not-a-date" ? "0001-01-01" : date, stop.GetProperty("effective_at").GetString());
         Assert.Empty(await WorklistAsync(app.Client));
     }
 

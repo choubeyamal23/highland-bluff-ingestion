@@ -14,7 +14,8 @@ public sealed record Cutover(bool V1Enabled)
 
 public sealed record Evidence(string Feed, int Page, int Row, string MemberId, string Hash, string Body,
     int SchemaVersion = 1);
-public sealed record Rejection(string Feed, int Page, int Row, string? MemberId, string Reason, byte[] Payload);
+public sealed record Rejection(string Feed, int Page, int Row, string? MemberId, string Reason, byte[] Payload,
+    DateTimeOffset? EffectiveAt = null);
 public sealed record Snapshot(DateOnly Date, int Pages, List<Evidence> Facts, List<Rejection> Rejections,
     string? BundleDigest = null, ExportMode Mode = ExportMode.V1)
 {
@@ -160,7 +161,7 @@ public sealed class FixtureFeed(IExportTransport transport)
             catch (InvalidFeed failure)
             {
                 rejections.Add(new(feed, page, position, id, failure.Message,
-                    JsonSerializer.SerializeToUtf8Bytes(row)));
+                    JsonSerializer.SerializeToUtf8Bytes(row), feed == MembersV2 ? CorvanaV2.SourceTime(row) : null));
             }
         }
     }

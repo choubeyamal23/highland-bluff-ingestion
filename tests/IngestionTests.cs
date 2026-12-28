@@ -214,7 +214,7 @@ public sealed partial class ServiceTests
         await ingestion.ImportAsync(actor, SnapshotOf(later, b) with { Date = later.Snapshot }, null, default);
         var after = await PostAsync(app.Client, "/precontact", lookup);
         Assert.False(after.GetProperty("allowed").GetBoolean());
-        Assert.Equal("safety_hold", after.GetProperty("reason").GetString());
+        Assert.Equal(deceased ? "deceased" : "revoked", after.GetProperty("reason").GetString());
         Assert.Equal(b.MemberId, Id(Assert.Single(await WorklistAsync(app.Client))));
     }
 

@@ -73,7 +73,7 @@ public static class Operations
         var member = current.State;
         var sources = await session.QueryAsync("""
             SELECT feed, source_id, fingerprint, run_id, page, position, body->>'EffectiveAt',
-                body->>'ServiceDate', body->>'ReceivedDate', body->>'Code'
+                body->>'ServiceDate', body->>'ReceivedDate', body->>'Code', schema_version
             FROM evidence WHERE tenant = @tenant AND source_id = ANY(@ids)
             ORDER BY feed, source_id, fingerprint LIMIT 200
             """, r => new
@@ -81,7 +81,7 @@ public static class Operations
                 Feed = r.GetString(0), Alias = r.GetString(1), Hash = r.GetString(2), RunId = r.GetGuid(3),
                 Page = r.GetInt32(4), Row = r.GetInt32(5), EffectiveAt = r.IsDBNull(6) ? null : r.GetString(6),
                 ServiceDate = r.IsDBNull(7) ? null : r.GetString(7), ReceivedDate = r.IsDBNull(8) ? null : r.GetString(8),
-                Code = r.IsDBNull(9) ? null : r.GetString(9)
+                Code = r.IsDBNull(9) ? null : r.GetString(9), SchemaVersion = r.GetInt16(10)
             }, ct, ("ids", member.Aliases));
         var outcomes = await session.QueryAsync("""
             SELECT source_id, occurred_at, disposition, phone, entry_id FROM outcomes

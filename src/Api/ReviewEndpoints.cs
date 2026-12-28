@@ -142,7 +142,7 @@ public static class ReviewEndpoints
         if (request.VersionId != row.VersionId)
             return Results.Conflict(new { error = "stale_version" });
         if (row.State.SafetyBasis is not { } basis || !row.State.Holds.Contains("safety_confirmation")
-            || row.State.Consent != Consent.Granted || row.State.Enrollment is null or Enrollment.Deceased)
+            || row.State.Consent != Consent.Granted || row.State.Enrollment is null or Enrollment.Deceased or Enrollment.Disenrolled)
             return Results.Conflict(new { error = "explicit_safe_evidence_required" });
 
         var reference = Guid.NewGuid();

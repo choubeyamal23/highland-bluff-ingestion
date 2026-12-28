@@ -63,9 +63,11 @@ public sealed class MemberMerge
         return latest.Fact.CareManager;
     }
 
-    private T? Latest<T>(string name, Signal<T>[] signals, Func<T, int> severity) where T : struct
+    private T? SafetyField<T>(string name, Signal<T>[] signals, T stop, Func<T, int> severity) where T : struct
     {
-        var winner = signals.OrderByDescending(s => s.At).ThenByDescending(s => severity(s.Value))
+        // Opt-outs and death persist across both versions, including older events arriving late.
+        var winner = signals.OrderByDescending(s => s.Value.Equals(stop))
+            .ThenByDescending(s => s.At).ThenByDescending(s => severity(s.Value))
             .ThenBy(s => s.Hash, StringComparer.Ordinal).FirstOrDefault();
         if (winner is null)
             return null;
@@ -110,12 +112,19 @@ public sealed class MemberMerge
             .Select(e => new Signal<Enrollment>(e.Fact.Enrollment!.Value, e.Fact.EffectiveAt, e.Hash))
             .Concat(contacts.Where(c => c.Contact.Outcome == Disposition.ReportedDeceased)
                 .Select(c => new Signal<Enrollment>(Enrollment.Deceased, c.Contact.At, c.Hash))).ToArray();
-        var consent = Latest("consent", consents, c => c switch { Consent.Revoked => 2, Consent.Unknown => 1, _ => 0 });
-        var enrollment = Latest("enrollment", enrollments, e => e switch
-            { Enrollment.Deceased => 2, Enrollment.Pending => 1, _ => 0 });
+        var consent = SafetyField("consent", consents, Consent.Revoked, c => c == Consent.Unknown ? 1 : 0);
+        var enrollment = SafetyField("enrollment", enrollments, Enrollment.Deceased, e => e switch
+            { Enrollment.Disenrolled => 2, Enrollment.Pending => 1, _ => 0 });
 
         var holds = new SortedSet<string>(externalHolds, StringComparer.Ordinal);
         var reviews = new SortedSet<string>(StringComparer.Ordinal);
+        if (consent == Consent.Revoked && consents.Any(s => s.Value != Consent.Revoked))
+            holds.Add("consent_conflict");
+        if (enrollment == Enrollment.Deceased && enrollments.Any(s => s.Value != Enrollment.Deceased))
+            holds.Add("death_conflict");
+        if (facts.Select(f => f.BirthYear).OfType<int>().Distinct().Skip(1).Any()
+            || facts.Select(f => f.Sex).OfType<string>().Distinct().Skip(1).Any())
+            reviews.Add("demographic_conflict");
         if (possibleMatches.Length > 0) holds.Add("ambiguous_identity");
         if (gaps.ClaimConflict) holds.Add("claim_conflict");
         if (gaps.UnmappedGap) reviews.Add("unmapped_gap");
@@ -130,11 +139,10 @@ public sealed class MemberMerge
             && DateOnly.FromDateTime(c.At.UtcDateTime) > e.Fact.Snapshot))
             reviews.Add("contact_after_snapshot");
 
-        // A newer permissive fact cannot by itself undo an older safety signal.
+        // Confirmation can address separation or re-enrollment, never opt-out or death.
         string? basis = null;
         if (separationEvidence.Length > 0
-            || consent != Consent.Revoked && consents.Any(s => s.Value == Consent.Revoked)
-            || enrollment != Enrollment.Deceased && enrollments.Any(s => s.Value == Enrollment.Deceased))
+            || enrollment is Enrollment.Active or Enrollment.Pending && enrollments.Any(s => s.Value == Enrollment.Disenrolled))
         {
             basis = Canonical.Fingerprint(new { aliases, consents, enrollments, separationEvidence });
             if (!approvals.Contains(basis))

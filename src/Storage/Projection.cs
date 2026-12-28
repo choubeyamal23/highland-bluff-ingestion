@@ -151,7 +151,8 @@ public sealed class Projection(Policy policy)
         foreach (var problem in problems)
         {
             if (problem.Alias is not null) data.HeldAliases.Add(problem.Alias);
-            else if (problem.Feed is HighlandExport.Members or HighlandExport.Metadata) data.MemberFeedHold = true;
+            else if (problem.Feed is HighlandExport.Members or HighlandExport.MembersV2 or HighlandExport.Metadata)
+                data.MemberFeedHold = true;
             else data.ClaimsFeedHold = true;
         }
         return data;

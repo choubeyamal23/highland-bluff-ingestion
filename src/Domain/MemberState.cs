@@ -41,13 +41,14 @@ public sealed record MemberCard(string MemberId, string? FirstName, string? Last
 {
     [JsonIgnore] public int Score => OpenGaps.Length;
     [JsonIgnore] public bool Listed => Score > 0 && Holds.Length == 0
-        && Consent != Domain.Consent.Revoked && Enrollment != Domain.Enrollment.Deceased;
+        && Consent != Domain.Consent.Revoked && Enrollment is not (Domain.Enrollment.Deceased or Domain.Enrollment.Disenrolled);
     [JsonIgnore] public bool LanguageSupport => PreferredLanguage?.Split('-')[0] != "en";
 
     public string? PhoneBlock(DateTimeOffset now, Policy policy)
     {
         if (Consent == Domain.Consent.Revoked) return "revoked";
         if (Enrollment == Domain.Enrollment.Deceased) return "deceased";
+        if (Enrollment == Domain.Enrollment.Disenrolled) return "disenrolled";
         if (Holds.Length > 0) return "safety_hold";
         if (Score == 0) return "no_open_gaps";
         if (Consent != Domain.Consent.Granted) return "consent_review";

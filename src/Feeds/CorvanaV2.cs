@@ -9,7 +9,7 @@ public static class CorvanaV2
     public static MemberFact Member(JsonElement row)
     {
         var id = MemberId(row, "member_id") ?? throw new InvalidFeed("invalid_member_id");
-        var updated = Utc(Text(row, "source_updated_at")) ?? throw new InvalidFeed("invalid_source_time");
+        var updated = SourceTime(row) ?? throw new InvalidFeed("invalid_source_time");
         var consent = NestedText(row, "consent", "outreach") switch
         {
             "GRANTED" => Consent.Granted,
@@ -39,6 +39,10 @@ public static class CorvanaV2
     }
 
     internal static DateTimeOffset? Utc(string? text) => text?.EndsWith('Z') == true ? Canonical.Instant(text) : null;
+
+    internal static DateTimeOffset? SourceTime(JsonElement row) =>
+        row.ValueKind == JsonValueKind.Object && row.TryGetProperty("source_updated_at", out var time)
+            && time.ValueKind == JsonValueKind.String ? Utc(time.GetString()) : null;
 
     private static JsonElement? Object(JsonElement row, string key)
     {

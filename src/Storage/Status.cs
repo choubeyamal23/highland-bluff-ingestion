@@ -8,7 +8,8 @@ public static class Status
             WITH history AS (
                 SELECT run_id, requested_page, snapshot_date, status, started_at, finished_at,
                     member_rows, claim_rows, new_members AS new_member_facts, new_claims AS new_claim_facts,
-                    duplicates, rejected, changed, error_code, measure_year
+                    duplicates, rejected, changed, error_code, measure_year, export_mode AS version,
+                    member_rows - v2_rows AS v1_rows, v2_rows, new_members - new_v2 AS new_v1_facts, new_v2 AS new_v2_facts
                 FROM ingest_runs WHERE tenant = @tenant ORDER BY started_at DESC LIMIT 20
             ), totals AS (
                 SELECT count(*) AS golden, count(*) FILTER (WHERE listed) AS listed,
@@ -16,6 +17,7 @@ public static class Status
                     count(*) FILTER (WHERE listed AND score = 1) AS score_1,
                     count(*) FILTER (WHERE consent = 'Revoked') AS revoked,
                     count(*) FILTER (WHERE enrollment = 'Deceased') AS deceased,
+                    count(*) FILTER (WHERE enrollment = 'Disenrolled') AS disenrolled,
                     count(*) FILTER (WHERE score = 0 AND consent IS DISTINCT FROM 'Revoked') AS non_revoked_gap_free,
                     count(*) FILTER (WHERE manager IS NULL) AS unassigned,
                     count(*) FILTER (WHERE cardinality(holds) > 0) AS held,
@@ -25,6 +27,8 @@ public static class Status
             ), source AS (
                 SELECT count(DISTINCT source_id) FILTER (WHERE feed = 'members') AS source_ids,
                     count(*) FILTER (WHERE feed = 'members') AS member_facts,
+                    count(*) FILTER (WHERE feed = 'members' AND schema_version = 1) AS v1_member_facts,
+                    count(*) FILTER (WHERE feed = 'members' AND schema_version = 2) AS v2_member_facts,
                     count(*) FILTER (WHERE feed IN ('safety', 'channel')) AS retained_restrictions,
                     count(*) FILTER (WHERE feed = 'claims') AS claim_facts,
                     count(*) FILTER (WHERE feed = 'claims' AND NOT EXISTS (

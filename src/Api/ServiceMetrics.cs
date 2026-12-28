@@ -49,6 +49,8 @@ public sealed class ServiceMetrics
         var buffer = new StringBuilder();
         foreach (var name in new[] { "golden", "listed", "held", "outcomes", "claim_facts", "member_facts", "needing_review" })
             buffer.AppendLine($"highland_{name} {counts.GetProperty(name).GetInt64()}");
+        foreach (var version in new[] { "v1", "v2" })
+            buffer.AppendLine($"highland_member_facts_by_version{{version=\"{version}\"}} {counts.GetProperty(version + "_member_facts").GetInt64()}");
         var rejected = root.GetProperty("quarantine").EnumerateArray().Sum(i => i.GetProperty("records").GetInt64());
         buffer.AppendLine($"highland_active_dead_letters {rejected}");
         buffer.AppendLine($"highland_ingest_runs_total {root.GetProperty("run_count").GetInt64()}");
