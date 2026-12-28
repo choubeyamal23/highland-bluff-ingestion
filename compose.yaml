@@ -1,0 +1,31 @@
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: highland
+      POSTGRES_DB: highland
+      POSTGRES_PASSWORD: ${PGPASSWORD:?Set a private local PGPASSWORD}
+    volumes:
+      - records:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "highland", "-d", "highland"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+  api:
+    build: .
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${HIGHLAND_LOCAL_PORT:-8080}:8080"
+    environment:
+      PORT: "8080"
+      PGHOST: postgres
+      PGPORT: "5432"
+      PGDATABASE: highland
+      PGUSER: highland
+      PGPASSWORD: ${PGPASSWORD:?Set a private local PGPASSWORD}
+      HIGHLAND_API_KEY: ${HIGHLAND_API_KEY:?Set a private local HIGHLAND_API_KEY}
+volumes:
+  records:

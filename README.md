@@ -1,0 +1,106 @@
+# Highland Bluff member service
+
+ASP.NET Core 10 and PostgreSQL. One seeded Highland Bluff Health Partners ACO tenant, five synthetic files, no live vendor calls or worklist UI. **Never call the synthetic numbers.** A worklist is a review queue, not permission to contact.
+
+## Reviewer quick start
+
+[Railway service](https://highland-api-production.up.railway.app) | [Liveness](https://highland-api-production.up.railway.app/health) | [Readiness](https://highland-api-production.up.railway.app/ready)
+
+Obtain the reviewer key privately from the operator and load it into `HIGHLAND_API_KEY` in your process. No key is in Git. Exchange it with `POST /auth/token` using `Authorization: Bearer <reviewer key>`; send the returned `access_token` instead on protected routes. Tokens are random, stored as digests, expire in 900 seconds, and bind the actor and tenant server-side. Neither a tenant field nor a manager filter grants access. Use HTTPS outside localhost. Don't log headers, request bodies or member responses.
+
+PowerShell, with a key already in the environment:
+
+```powershell
+$base = 'https://highland-api-production.up.railway.app'  # or http://127.0.0.1:8080
+$auth = Invoke-RestMethod -Method Post -Uri "$base/auth/token" -Headers @{Authorization="Bearer $env:HIGHLAND_API_KEY"}
+$headers = @{Authorization="Bearer $($auth.access_token)"}
+function Send-Json($route, $body) {
+    Invoke-RestMethod -Method Post -Uri "$base$route" -Headers $headers -ContentType 'application/json' -Body ($body | ConvertTo-Json -Depth 6)
+}
+$run = Send-Json '/ingest' @{}
+$status = Invoke-RestMethod -Uri "$base/admin/status" -Headers $headers
+$status.counts
+$page = Send-Json '/worklist' @{limit=50}
+$first = $page.items[0]
+$member = Send-Json '/members/lookup' @{member_id=$first.member_id}
+$search = Send-Json '/members/search' @{term=$first.member_id}
+$team = Send-Json '/worklist' @{care_manager=$first.care_manager; limit=10}
+$check = Send-Json '/precontact' @{member_id=$first.member_id; version_id=$first.version_id}
+```
+
+The hosted database may already be loaded. A second ingest is intentionally a no-op for business records. The commands above keep member data in memory; only aggregate counts are printed.
+
+## Run locally
+
+Docker with Compose is sufficient. On **first start** set two independent random, private values (32-512 visible ASCII characters for the API key). This PowerShell example sets process variables without printing secrets:
+
+```powershell
+function New-LocalSecret {
+    $bytes = New-Object byte[] 32
+    $rng = [Security.Cryptography.RandomNumberGenerator]::Create()
+    try { $rng.GetBytes($bytes); [Convert]::ToBase64String($bytes) } finally { $rng.Dispose() }
+}
+$env:PGPASSWORD = New-LocalSecret
+$env:HIGHLAND_API_KEY = New-LocalSecret
+docker compose up --build -d
+Invoke-RestMethod 'http://127.0.0.1:8080/ready'
+```
+
+Wait for readiness, then use the quick start with the localhost base and local key. `docker compose down` retains the database volume: keep the same database password on restart. `HIGHLAND_LOCAL_PORT` changes the published port. Without Compose, provide `PGHOST`, `PGPORT`, `PGDATABASE`, `PGUSER`, `PGPASSWORD`, `HIGHLAND_API_KEY` and optionally `PORT` (default 8080); run `dotnet run --project .\src\Highland.Api.csproj` or deploy the root Dockerfile. Startup applies numbered SQL migrations under a PostgreSQL lock. Railway supplies `PORT`; its PostgreSQL service supplies the five `PG*` variables.
+
+With .NET 10 SDK and Docker running, `dotnet test .\Highland.slnx -c Release` runs domain tests and HTTP integration tests against disposable PostgreSQL 17, not the hosted database. `--filter "Category!=Postgres"` runs only the file and domain cases. No vendor or hosted credentials are needed.
+
+## API contract
+
+`GET /`, `/health`, `/ready` and the key exchange are public routes. Everything else requires a session bearer. JSON uses snake case. **No query strings or identifiers in paths.** Use a JSON object for POSTs. Invalid bodies return 400, bad/expired sessions 401, absent or out-of-scope resources 404, conflicts 409. Responses are non-cacheable.
+
+| Route | Request and behavior |
+|---|---|
+| `GET /session` | Current tenant and actor. |
+| `POST /ingest` | `{}` loads the bundled snapshot and claims; `{"page":2}` replays one member page after a complete run. Busy writers return 409. Partial or failed input returns 422 with safe codes. |
+| `GET /admin/status` | Last 20 runs, run count, source vs golden counts, queue counts, active quarantine, most recent historical error. `changed` counts projected updates and retired records, not input rows. |
+| `POST /members/lookup` | `member_id` accepts any current alias. Returns the golden ID, aliases, version, gap state, assignment and contact flags. |
+| `POST /members/search` | `term`: ID/name prefix or exact normalized phone. Optional `limit`, `after`. |
+| `GET /managers` | Current routing groups and listed counts. |
+| `POST /worklist` | `{}` for all, or `care_manager`, `language`, `unassigned`, `limit`, `after`. Filter before paging. Sort by distinct reconciled open gap count descending, then golden ID ascending in byte order. |
+| `POST /precontact` | `member_id`, optional `version_id`. Re-reads committed state; only `allowed:true` returns a phone. A stale version, hold, missing permission, unusable phone or failed request is not approval. |
+| `POST /outcomes` | `member_id`, `idempotency_key` (UUID), `occurred_at` (ISO instant with offset), `outcome`, optional observed `version_id`. New 201, same retry 200, conflicting key reuse 409. |
+| `POST /outcomes/history` | `member_id`, optional `limit`, `after`. Durable entries for current aliases, newest event first. |
+| `POST /admin/coverage` | `member_id`, `care_manager`, `starts_at`, `ends_at` with offsets. Half-open interval, overlaps rejected across aliases. Expiry restores base assignment. |
+| `POST /admin/coverage/history` | `member_id`, last 50 assignments. |
+
+For search, worklist and outcome history, `limit` defaults to 50 (1-50). Send `next` unchanged as `after` in the next body with the same filters. A null `next` ends the sequence. Pages are stable for a fixed dataset, not a frozen snapshot during concurrent changes.
+
+Outcome vocabulary: `no_answer`, `voicemail`, `reached`, `wrong_number`, `opt_out`, `reported_deceased`. Record real historical reports even after eligibility changes. Only the latest event changes last contact. `wrong_number` suppresses that channel, not the list entry; supply `version_id` to attribute a delayed report to the previously seen number. An opt-out or reported death is a safety signal. Example for the **local synthetic database only**:
+
+```powershell
+$event = @{member_id=$first.member_id; version_id=$first.version_id; idempotency_key=[guid]::NewGuid()
+           occurred_at=[DateTimeOffset]::UtcNow.ToString('o'); outcome='no_answer'}
+$receipt = Send-Json '/outcomes' $event
+$retry = Send-Json '/outcomes' $event
+$history = Send-Json '/outcomes/history' @{member_id=$first.member_id}
+```
+
+## Evidence, decisions and limits
+
+- [The supplied dictionary](fixtures/metadata.json) describes v1, 50-row page traversal, bearer authentication and a shared vendor limit. The `.example` host is not live. No source token or network fetch is needed. The adapter verifies the version, paging contract and field names. A real upstream would share 5 requests/second and honor `Retry-After`. The separate local bootstrap limiter is 10 exchanges per 10 seconds.
+- The [three](fixtures/members_page_1.json) [member](fixtures/members_page_2.json) [pages](fixtures/members_page_3.json) contain 50, 50, 15 rows dated 2026-12-21 and 115 distinct IDs. Thirty phones are shared across 74 IDs; even phone plus year is not unique. Three pairs have a matching configured name family, exact folded surname, birth year and normalized phone. Only unique compatible pairs link automatically. The ordinal minimum alias is the golden ID. Ambiguity holds affected candidates for review. Source facts and versioned links remain in PostgreSQL.
+- IDs are trimmed and uppercased at boundaries. Tenant, feed and canonical content identify a fact; normalized sets, equivalent UTC offsets and JSON ordering don't create changes. One transaction commits the run, evidence, versions and links. A failed member-page chain preserves prior records and holds the affected feed. A bad row is quarantined with protected evidence and a safe code; a known alias limits the hold. Recover by correcting the source and re-running the full import. Unmatched claims remain evidence, not guessed matches.
+- No general update timestamp exists. Assume snapshot midnight UTC for member fields; latest explicit value per field wins, null preserves, restrictive safety facts win ties, then a stable content digest. `last_contact_at` dates outreach only. Eighteen rows lack a contact pair; two UTC contact dates exceed the snapshot date and are retained and flagged. Explicit bad phone replaces a good one and blocks phone only. The observed integer risk tiers 1-4 are not a contractual bound or a score. An unparseable optional tier is flagged.
+- [Eight claims](fixtures/recent_claims.json), four serviced after the snapshot, include no stable claim ID or reversal field. [Configured rules](src/appsettings.json) use 2026 **service date**, not receipt or machine time. Only direct CBP and GSD codes qualify: one CBP and three GSD closures, one involving a linked pair. No inference from notes, A1C-LAB, FLU or AWV. Union positive opening evidence per year; null/empty lists never close gaps. The tested extension accepts `claim_id` and `reverses_claim_id`: remove only the referenced evidence; reopen after the last supporting claim is reversed. Conflicts are held.
+- Kickoff safety rules override ranking: never list revoked, deceased, held or zero-gap members. Unknown consent is reviewable, not opt-out or permission. Pending enrollment alone is not exclusion. Unusable numbers go to review; no alternate channel is assumed. A late contrary safety fact or attempted reinstatement stays held pending Mateo. No automatic expiry. Language is the latest explicit preference; missing or non-English is flagged. Routing is not authorization. Cooldowns default off (`Policy:CooldownHours`). Caller must check immediately before outreach; there is no atomic transaction with an external dialer.
+- **Observed hosted smoke:** [ingest revision](https://github.com/choubeyamal23/highland-bluff-ingestion/commit/d3e59be53733266c76be1b3993fc964e4ab67e74) inserted 115 member facts and eight claims. Page 2/full replay: 50/123 duplicates, zero changed. Before linking there are 97 non-revoked source candidates. After linking: 112 golden, 15 revoked, two other gap-free, 95 listed (40 two-gap, 55 one-gap). This is **not** a callable count. [Read revision](https://github.com/choubeyamal23/highland-bluff-ingestion/commit/445b9ecb788180cf95b83b64f53df670e0b9e6b0) matched independent source-derived order for all 95, six manager partitions and 24 Spanish-language entries. No deceased fixture rows; tests construct that case.
+
+**Cuts:** no live feed, incremental watermark, external contact delivery, worklist UI, production identity provider, automated escalations or clinical inference. This is a synthetic-data exercise, not production clearance. A shared reviewer credential identifies the practice role, not individual staff. Database access and hosting/proxy logs need separate operational controls; application logging excludes paths, payloads, identifiers and secrets.
+
+## Architecture at 5 million records per tenant
+
+Today the fixture importer serializes writers per tenant and rebuilds from that tenant's evidence in memory, publishing changed rows atomically. PostgreSQL gives transactions, unique replay keys, indexed reads and durable history. It costs write amplification, index storage, vacuum work and a primary write bottleneck; whole-tenant rebuilds and one lock per tenant do not scale.
+
+For roughly 120 feeds, land encrypted pages in durable storage and enqueue opaque tenant/feed/page references. Checkpoint only after durable acceptance. Use bounded queues, per-tenant fair scheduling, a shared upstream token bucket and high-water pauses. Honor 429 `Retry-After`; use bounded jittered retries for transient failures, dead letters for permanent ones. Isolate lost safety evidence to the affected feed or candidates. At 50 rows/page and five requests/second, even one five-million-row full pull needs at least 20,000 seconds before retries. Track source age separately from queue lag; negotiate change feeds rather than promising real-time snapshots.
+
+Partition by tenant and identity key; idempotent workers lock affected candidate groups, recompute only changed members and publish indexed routing/rank projections with an outbox. Keep current safety checks on the primary; tolerate replica lag only for noncritical reads. Budget for workers, queue retention, evidence storage and replicas before adding caches. The target is p95 below 200 ms for lookup, 50-row worklists and precontact at 100 clients. The hosted fixture smoke is not a five-million-row performance measurement.
+
+## AI usage
+
+GitHub Copilot assisted with stakeholder questions, data profiling, design, C# and SQL, tests, Git operations and Railway setup. AI-assisted review spotted that the first adapter reused a nonblank text validator for phones, rejecting an entire member for a blank number. The fix distinguishes missing from explicitly unusable phones; regression tests check that an old number cannot reappear and the member stays reviewable. Amal conducted the stakeholder chat, challenged the rigid question sequence, relayed decisions, supplied the five exports, started Docker Desktop, and created and authorized the GitHub account and Railway integration.
