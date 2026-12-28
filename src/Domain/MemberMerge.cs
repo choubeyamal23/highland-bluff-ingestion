@@ -65,23 +65,27 @@ public sealed class MemberMerge
 
     public MemberState Resolve(Policy policy, IEnumerable<ClaimFact> claims, IEnumerable<OutcomeFact> outcomes,
         string[] possibleMatches, IEnumerable<string> externalHolds, IReadOnlySet<string> approvals,
-        string[] separationEvidence)
+        string[] separationEvidence, PhoneStop[]? phoneStops = null)
     {
         sources.Clear();
         var facts = events.Select(e => e.Fact).ToArray();
         var aliases = facts.Select(f => f.MemberId).Distinct().Order(StringComparer.Ordinal).ToArray();
         var gaps = GapReconciliation.Evaluate(policy, facts, claims);
+        phoneStops ??= [];
         var contacts = events.Where(e => e.Fact.LastContact is not null)
             .Select(e => new ContactEvent(e.Fact.LastContact!, e.Fact.Phone, e.Hash))
             .Concat(outcomes.Select(o => new ContactEvent(o.Contact, o.Phone, Canonical.Fingerprint(o))))
+            .Concat(phoneStops.Where(s => s.At.HasValue).Select(s =>
+                new ContactEvent(new(s.At!.Value, Disposition.WrongNumber), s.Phone, Canonical.Fingerprint(s))))
             .OrderByDescending(e => e.Contact.At).ThenByDescending(e => e.Contact.Outcome == Disposition.WrongNumber)
             .ThenBy(e => e.Hash, StringComparer.Ordinal).ToArray();
         var last = contacts.FirstOrDefault();
         if (last is not null)
             sources["last_contact"] = last.Hash;
         var phone = Phone();
-        var wrongNumber = contacts.Any(c => c.Contact.Outcome == Disposition.WrongNumber
-            && (Canonical.Phone(c.Phone) is null || Canonical.Phone(c.Phone) == Canonical.Phone(phone)));
+        bool AffectsPhone(string? observed) => Canonical.Phone(observed) is not { } key || key == Canonical.Phone(phone);
+        var wrongNumber = contacts.Any(c => c.Contact.Outcome == Disposition.WrongNumber && AffectsPhone(c.Phone))
+            || phoneStops.Any(s => !s.At.HasValue && AffectsPhone(s.Phone));
 
         var consents = events.Where(e => e.Fact.Consent.HasValue)
             .Select(e => new Signal<Consent>(e.Fact.Consent!.Value, e.Fact.EffectiveAt, e.Hash))

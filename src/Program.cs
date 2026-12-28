@@ -96,18 +96,18 @@ public static class ApiHost
             auth.ExchangeAsync(request, ct)).AllowAnonymous().RequireRateLimiting("exchange").Produces<SessionGrant>();
         app.MapPost("/demo/session", (ReviewSandboxes demos, HttpContext context, CancellationToken ct) =>
             demos.CreateAsync(context, ct)).AllowAnonymous().RequireRateLimiting("demo").Produces<SessionGrant>();
-        app.MapGet("/session", (HttpContext context) => context.Caller());
+        app.MapGet("/session", (HttpContext context) => context.Store().Caller);
         app.MapMembers();
         app.MapOutcomes();
         app.MapCoverage();
         app.MapReviews();
         app.MapOperations();
-        app.MapGet("/metrics", (ServiceMetrics metrics, HttpContext context, Database db, CancellationToken ct) =>
-            metrics.RenderAsync(context, db, ct));
+        app.MapGet("/metrics", (ServiceMetrics metrics, HttpContext context, CancellationToken ct) =>
+            metrics.RenderAsync(context.Store(), ct));
         return app;
     }
 
-    public static Caller Caller(this HttpContext context) => (Caller)context.Items[typeof(Caller)]!;
+    public static TenantSession Store(this HttpContext context) => (TenantSession)context.Items[typeof(TenantSession)]!;
 
     private static readonly string[] DemoCommands =
     [
@@ -130,22 +130,24 @@ public static class ApiHost
 
     private static async Task Authenticate(HttpContext context, RequestDelegate next)
     {
-        if (context.GetEndpoint()?.Metadata.GetMetadata<IAllowAnonymous>() is null)
+        if (context.GetEndpoint()?.Metadata.GetMetadata<IAllowAnonymous>() is not null)
         {
-            var auth = context.RequestServices.GetRequiredService<Access>();
-            if (!auth.Configured || !context.RequestServices.GetRequiredService<Database>().Initialized)
-            {
-                context.Response.StatusCode = 503;
-                return;
-            }
-            var caller = await auth.ValidateAsync(context.Request, context.RequestAborted);
-            if (caller is null)
-            {
-                context.Response.StatusCode = 401;
-                return;
-            }
-            context.Items[typeof(Caller)] = caller;
+            await next(context);
+            return;
         }
+        var auth = context.RequestServices.GetRequiredService<Access>();
+        if (!auth.Configured || !context.RequestServices.GetRequiredService<Database>().Initialized)
+        {
+            context.Response.StatusCode = 503;
+            return;
+        }
+        await using var session = await auth.ValidateAsync(context.Request, context.RequestAborted);
+        if (session is null)
+        {
+            context.Response.StatusCode = 401;
+            return;
+        }
+        context.Items[typeof(TenantSession)] = session;
         await next(context);
     }
 

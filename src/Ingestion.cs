@@ -15,15 +15,20 @@ public sealed class Ingestion(Database database, Projection projection)
 {
     public async Task<IngestReport> ImportAsync(Caller caller, Snapshot batch, int? page, CancellationToken ct)
     {
-        if (caller.Actor == Access.Demo && !batch.PublicFixture)
+        await using var session = await database.OpenAsync(caller, ct);
+        return await ImportAsync(session, batch, page, ct);
+    }
+
+    internal async Task<IngestReport> ImportAsync(TenantSession session, Snapshot batch, int? page, CancellationToken ct)
+    {
+        if (session.Caller.Actor == Access.Demo && !batch.PublicFixture)
             return new("rejected", "demo_fixtures_unavailable");
         if (page is <= 0 || !batch.Incomplete && page > batch.Pages)
             return new("rejected", "invalid_page");
-        await using var session = await database.OpenAsync(caller, ct);
         await using var transaction = await session.BeginAsync(ct);
         if (!await session.LockAsync(false, ct))
             return new("rejected", "ingest_busy");
-        if (page.HasValue && !batch.Incomplete && await session.ScalarAsync("""
+        if (page.HasValue && await session.ScalarAsync("""
             SELECT EXISTS (SELECT 1 FROM ingest_runs WHERE tenant = @tenant AND measure_year = @year
                 AND snapshot_date = @date AND requested_page IS NULL AND status = 'completed')
             """, ct, ("date", batch.Date)) is not true)
@@ -38,12 +43,17 @@ public sealed class Ingestion(Database database, Projection projection)
 
         bool Selected(string feed, int number) => page is null || feed == HighlandExport.Members && page == number;
         var rows = batch.Facts.Where(f => Selected(f.Feed, f.Page)).ToArray();
-        var issues = batch.Rejections.Where(r => r.Row == 0 || Selected(r.Feed, r.Page)).ToArray();
-        var incompleteMembers = issues.Any(r => r.Row == 0 && r.Feed != HighlandExport.Claims);
-        // Never publish a partial chain of member pages. A claims outage must not hide new revocations.
-        var incoming = incompleteMembers ? [] : rows;
+        var issues = batch.Rejections.ToArray();
+        // A failed chain cannot publish positive facts, including on a single-page replay.
+        var incoming = batch.Incomplete ? [] : rows;
         var added = await InsertFactsAsync(session, run, incoming, ct);
-        var restrictions = SafetyEvidence.Extract(batch, incompleteMembers).ToArray();
+        var omitted = batch.Facts.Where(f => f.Feed == HighlandExport.Members &&
+            (batch.Incomplete || page.HasValue && f.Page != page)).ToArray();
+        var known = omitted.Length == 0 ? [] : await session.QueryAsync("""
+            SELECT fingerprint FROM evidence WHERE tenant = @tenant AND feed = 'members' AND fingerprint = ANY(@hashes)
+            """, r => r.GetString(0), ct, ("hashes", omitted.Select(f => f.Hash).ToArray()));
+        var retained = known.ToHashSet();
+        var restrictions = SafetyEvidence.Extract(batch, omitted.Where(f => !retained.Contains(f.Hash))).ToArray();
         if (restrictions.Length > 0)
             await InsertFactsAsync(session, run, restrictions, ct);
         if (page is null && issues.Length == 0)
@@ -101,7 +111,7 @@ public sealed class Ingestion(Database database, Projection projection)
                 FROM unnest(@feeds, @ids, @pages, @positions, @bodies) AS ok(feed, id, page, pos, body)
             )
             UPDATE quarantine q SET recovered_at = now() FROM ingest_runs failed
-            WHERE q.tenant = @tenant AND q.recovered_at IS NULL
+            WHERE q.tenant = @tenant AND q.recovered_at IS NULL AND NOT q.legacy_review_required
                 AND failed.tenant = q.tenant AND failed.run_id = q.run_id
                 AND @date >= coalesce(failed.snapshot_date,
                     (SELECT max(snapshot_date) FROM ingest_runs WHERE tenant = @tenant))

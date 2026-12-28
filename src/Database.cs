@@ -14,7 +14,8 @@ public sealed class Database(IConfiguration configuration, Policy policy) : Back
     public bool Initialized => migrated;
     public bool PolicyMismatch => policyMismatch;
     public async Task<TenantSession> OpenAsync(Caller caller, CancellationToken ct) =>
-        new(await Source.OpenConnectionAsync(ct), caller, policy.Year);
+        Bind(await Source.OpenConnectionAsync(ct), caller);
+    public TenantSession Bind(NpgsqlConnection connection, Caller caller) => new(connection, caller, policy.Year);
 
     private static NpgsqlDataSource? Configure(IConfiguration config)
     {

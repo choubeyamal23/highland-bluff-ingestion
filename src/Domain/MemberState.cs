@@ -26,7 +26,20 @@ public sealed record MemberState(
     string? SafetyBasis,
     Dictionary<string, string> Sources)
 {
-    [JsonIgnore] public int Score => Gaps.Open.Length;
+    [JsonIgnore] public MemberCard Card => new(MemberId, FirstName, LastName, PreferredLanguage, Consent, Enrollment,
+        LastContact, WrongNumber, Canonical.Phone(Phone) is not null, Gaps.Open, Holds, ReviewReasons);
+    [JsonIgnore] public int Score => Card.Score;
+    [JsonIgnore] public bool Listed => Card.Listed;
+    [JsonIgnore] public bool LanguageSupport => Card.LanguageSupport;
+    public string? PhoneBlock(DateTimeOffset now, Policy policy) => Card.PhoneBlock(now, policy);
+}
+
+// The ranked read model deliberately excludes phone numbers, demographics and evidence history.
+public sealed record MemberCard(string MemberId, string? FirstName, string? LastName, string? PreferredLanguage,
+    Consent? Consent, Enrollment? Enrollment, Contact? LastContact, bool WrongNumber, bool ValidPhone,
+    string[] OpenGaps, string[] Holds, string[] ReviewReasons)
+{
+    [JsonIgnore] public int Score => OpenGaps.Length;
     [JsonIgnore] public bool Listed => Score > 0 && Holds.Length == 0
         && Consent != Domain.Consent.Revoked && Enrollment != Domain.Enrollment.Deceased;
     [JsonIgnore] public bool LanguageSupport => PreferredLanguage?.Split('-')[0] != "en";
@@ -40,7 +53,7 @@ public sealed record MemberState(
         if (Consent != Domain.Consent.Granted) return "consent_review";
         if (Enrollment is null) return "enrollment_review";
         if (WrongNumber) return "wrong_number";
-        if (Canonical.Phone(Phone) is null) return "unusable_phone";
+        if (!ValidPhone) return "unusable_phone";
         if (policy.Cooldown > TimeSpan.Zero && LastContact?.At > now - policy.Cooldown) return "cooldown";
         return null;
     }

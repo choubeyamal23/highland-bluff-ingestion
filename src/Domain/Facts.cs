@@ -10,6 +10,7 @@ public enum Enrollment { Active, Pending, Deceased }
 public enum Disposition { NoAnswer, Reached, Voicemail, WrongNumber, OptOut, ReportedDeceased }
 
 public sealed record Contact(DateTimeOffset At, Disposition Outcome);
+public sealed record PhoneStop(string MemberId, string? Phone, DateTimeOffset? At);
 
 public sealed record MemberFact(
     string MemberId,

@@ -9,10 +9,9 @@ public static class Operations
     public static void MapOperations(this WebApplication app)
     {
         app.MapPost("/ingest", Import).Produces<IngestReport>().Produces<IngestReport>(422);
-        app.MapGet("/admin/status", async (Database db, HttpContext context, CancellationToken ct) =>
+        app.MapGet("/admin/status", async (HttpContext context, CancellationToken ct) =>
         {
-            await using var session = await db.OpenAsync(context.Caller(), ct);
-            return Results.Content(await Status.ReadAsync(session, ct), "application/json");
+            return Results.Content(await Status.ReadAsync(context.Store(), ct), "application/json");
         });
         app.MapGet("/admin/audit", Audit);
         app.MapGet("/admin/quarantine", Quarantine);
@@ -22,7 +21,7 @@ public static class Operations
     private static async Task<IResult> Import(IngestRequest? request, HttpContext context, FixtureFeed feed,
         Ingestion ingestion, CancellationToken ct)
     {
-        var report = await ingestion.ImportAsync(context.Caller(), await feed.ReadAsync(ct), request?.Page, ct);
+        var report = await ingestion.ImportAsync(context.Store(), await feed.ReadAsync(ct), request?.Page, ct);
         var status = report.Status switch
         {
             "completed" => 200,
@@ -33,10 +32,9 @@ public static class Operations
         return Results.Json(report, statusCode: status);
     }
 
-    private static async Task<IResult> Audit(Database db, HttpContext context, CancellationToken ct)
+    private static async Task<IResult> Audit(HttpContext context, CancellationToken ct)
     {
-        await using var session = await db.OpenAsync(context.Caller(), ct);
-        var audit = await session.QueryAsync("""
+        var audit = await context.Store().QueryAsync("""
             SELECT tenant, actor, action, reference, result, recorded_at FROM audit
             WHERE tenant = @tenant ORDER BY sequence DESC LIMIT 100
             """, r => new
@@ -47,27 +45,26 @@ public static class Operations
         return Results.Ok(audit);
     }
 
-    private static async Task<IResult> Quarantine(Database db, HttpContext context, CancellationToken ct)
+    private static async Task<IResult> Quarantine(HttpContext context, CancellationToken ct)
     {
-        await using var session = await db.OpenAsync(context.Caller(), ct);
-        var issues = await session.QueryAsync("""
-            SELECT reference, feed, reason, first_seen, last_seen, run_id, source_id IS NOT NULL
+        var issues = await context.Store().QueryAsync("""
+            SELECT reference, feed, reason, first_seen, last_seen, run_id, source_id IS NOT NULL, legacy_review_required
             FROM quarantine WHERE tenant = @tenant AND recovered_at IS NULL
             ORDER BY first_seen, reference LIMIT 100
             """, r => new
             {
                 Reference = r.GetGuid(0), Feed = r.GetString(1), Reason = r.GetString(2),
                 FirstSeen = r.GetFieldValue<DateTimeOffset>(3), LastSeen = r.GetFieldValue<DateTimeOffset>(4),
-                RunId = r.GetGuid(5), Scope = r.GetBoolean(6) ? "alias" : "feed"
+                RunId = r.GetGuid(5), Scope = r.GetBoolean(6) ? "alias" : "feed", LegacyReviewRequired = r.GetBoolean(7)
             }, ct);
         return Results.Ok(issues);
     }
 
-    private static async Task<IResult> Provenance(LookupRequest request, Database db, HttpContext context, CancellationToken ct)
+    private static async Task<IResult> Provenance(LookupRequest request, HttpContext context, CancellationToken ct)
     {
         if (Canonical.Id(request.MemberId) is not { } id)
             return Results.BadRequest(new { error = "invalid_member_id" });
-        await using var session = await db.OpenAsync(context.Caller(), ct);
+        var session = context.Store();
         var current = await MemberQueries.FindAsync(session, id, ct);
         if (current is null)
             return Results.NotFound();

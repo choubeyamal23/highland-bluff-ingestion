@@ -1,0 +1,105 @@
+using System.Text.Json;
+using Highland.Domain;
+using Highland.Feeds;
+using Microsoft.Extensions.DependencyInjection;
+using static Highland.Tests.MergeTests;
+
+namespace Highland.Tests;
+
+public sealed partial class ServiceTests
+{
+    private static async Task<Snapshot> RawPagesAsync(object second, string pageDate, bool brokenClaims = false)
+    {
+        var temp = Directory.CreateTempSubdirectory("highland-page-safety");
+        try
+        {
+            File.Copy(Path.Combine(AppContext.BaseDirectory, "fixtures", "metadata.json"), Path.Combine(temp.FullName, "metadata.json"));
+            var rows = Enumerable.Range(1, 50).Select(n => new
+            {
+                mbr_id = n == 1 ? Original.MemberId : $"ROW-{n}",
+                outreach_consent = "granted", enrollment_status = "active", phone = Original.Phone,
+                open_gaps = n == 1 ? new[] { "CBP" } : []
+            });
+            await File.WriteAllTextAsync(Path.Combine(temp.FullName, "members_page_1.json"), JsonSerializer.Serialize(new
+            {
+                snapshot_date = Day, page = 1, page_size = 50, total_pages = 2, next_page = "/v1/members?page=2", data = rows
+            }));
+            await File.WriteAllTextAsync(Path.Combine(temp.FullName, "members_page_2.json"), JsonSerializer.Serialize(new
+            {
+                snapshot_date = pageDate, page = 2, page_size = 50, total_pages = 2, data = new[] { second }
+            }));
+            await File.WriteAllTextAsync(Path.Combine(temp.FullName, "recent_claims.json"), brokenClaims ? "{" : """{"data":[]}""");
+            return await new FixtureFeed(temp.FullName).ReadAsync(default);
+        }
+        finally
+        {
+            temp.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task Broken_claims_cannot_bootstrap_a_single_page_or_hide_another_pages_stop()
+    {
+        await using var app = await pg.CreateAsync();
+        await app.AuthorizeAsync();
+        var importer = app.Services.GetRequiredService<Ingestion>();
+        var caller = new Caller(Access.Tenant, "practice");
+        var broken = await RawPagesAsync(new { mbr_id = " test-a ", outreach_consent = "revoked" }, "2026-01-10", true);
+        var blocked = await importer.ImportAsync(caller, broken, 1, default);
+        Assert.Equal("full_snapshot_required", blocked.Error);
+        Assert.Empty(await WorklistAsync(app.Client));
+        var initial = await RawPagesAsync(new { mbr_id = "ROW-51", outreach_consent = "granted", enrollment_status = "active" },
+            "2026-01-10");
+        await importer.ImportAsync(caller, initial, null, default);
+        Assert.Single(await WorklistAsync(app.Client));
+        var replay = await importer.ImportAsync(caller, broken, 1, default);
+        Assert.Equal("failed", replay.Status);
+        Assert.Equal(0, replay.NewMemberFacts);
+        Assert.Empty(await WorklistAsync(app.Client));
+        var check = await PostAsync(app.Client, "/precontact", new { member_id = Original.MemberId });
+        Assert.Equal("revoked", check.GetProperty("reason").GetString());
+    }
+
+    [Theory]
+    [InlineData("2026-01-12", "revoked")]
+    [InlineData("2026-01-08", "safety_hold")]
+    [InlineData("not-a-date", "safety_hold")]
+    public async Task Contradictory_page_uses_its_own_safety_date_or_remains_held(string date, string expected)
+    {
+        await using var app = await pg.CreateAsync();
+        await app.AuthorizeAsync();
+        await SeedAsync(app, Original);
+        var broken = await RawPagesAsync(new { mbr_id = Original.MemberId, outreach_consent = "revoked" }, date);
+        Assert.True(broken.Incomplete);
+        var importer = app.Services.GetRequiredService<Ingestion>();
+        var caller = new Caller(Access.Tenant, "practice");
+        await importer.ImportAsync(caller, broken, null, default);
+        var later = Original with { Snapshot = Day.AddDays(1), EffectiveAt = At.AddDays(1) };
+        await importer.ImportAsync(caller, SnapshotOf(later) with { Date = later.Snapshot }, null, default);
+        var check = await PostAsync(app.Client, "/precontact", new { member_id = Original.MemberId });
+        Assert.Equal(expected, check.GetProperty("reason").GetString());
+        Assert.Empty(await WorklistAsync(app.Client));
+    }
+
+    [Fact]
+    public async Task Rejected_wrong_number_suppresses_only_the_observed_phone_after_recovery()
+    {
+        await using var app = await pg.CreateAsync();
+        await app.AuthorizeAsync();
+        var importer = app.Services.GetRequiredService<Ingestion>();
+        var broken = await RawPagesAsync(new
+        {
+            mbr_id = "test-a", phone = "(202) 555-0100", last_contact_at = "2026-01-11T00:00:00Z",
+            last_contact_outcome = "wrong_number", open_gaps = 7
+        }, "2026-01-10");
+        Assert.Equal("invalid_gaps", Assert.Single(broken.Rejections).Reason);
+        await importer.ImportAsync(new(Access.Tenant, "practice"), broken, null, default);
+        await SeedAsync(app, Original);
+        var member = Assert.Single(await WorklistAsync(app.Client));
+        Assert.Equal("wrong_number", member.GetProperty("phone_block").GetString());
+        var request = new { member_id = Original.MemberId };
+        Assert.False((await PostAsync(app.Client, "/precontact", request)).GetProperty("allowed").GetBoolean());
+        await SeedAsync(app, Original with { Phone = "2025550101", EffectiveAt = At.AddDays(2) });
+        Assert.True((await PostAsync(app.Client, "/precontact", request)).GetProperty("allowed").GetBoolean());
+    }
+}

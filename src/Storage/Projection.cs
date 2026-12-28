@@ -70,6 +70,7 @@ public sealed class Projection(Policy policy)
             version = Guid.NewGuid(),
             hash = p.Hash,
             state = p.Member,
+            card = JsonSerializer.Serialize(p.Member.Card),
             score = p.Member.Score,
             listed = p.Member.Listed,
             manager = p.Member.CareManager,
@@ -120,6 +121,8 @@ public sealed class Projection(Policy policy)
         {
             if (fact.Feed is HighlandExport.Members or "safety")
                 data.Members.Add(JsonSerializer.Deserialize<MemberFact>(fact.Json)!);
+            else if (fact.Feed == "channel")
+                data.PhoneStops.Add(JsonSerializer.Deserialize<PhoneStop>(fact.Json)!);
             else
                 data.Claims.Add(JsonSerializer.Deserialize<ClaimFact>(fact.Json)!);
         }
@@ -152,7 +155,7 @@ public sealed class Projection(Policy policy)
     private const string Save = """
         WITH changes AS (
             SELECT * FROM jsonb_to_recordset(@records::jsonb) AS x(
-                id text, version uuid, hash text, state jsonb, score smallint, listed boolean,
+                id text, version uuid, hash text, state jsonb, card text, score smallint, listed boolean,
                 manager text, language text, consent text, enrollment text, holds text[], reviews text[],
                 first_key text, last_key text, phone_key text)
         ), versions AS (
@@ -160,16 +163,17 @@ public sealed class Projection(Policy policy)
             SELECT @tenant, @year, id, version, state FROM changes RETURNING version_id
         )
         INSERT INTO members (tenant, measure_year, member_id, version_id, fingerprint, score, listed,
-            base_manager, language, consent, enrollment, holds, reviews, first_key, last_key, phone_key)
+            base_manager, language, consent, enrollment, holds, reviews, first_key, last_key, phone_key, worklist_json, worklist_version)
         SELECT @tenant, @year, id, version_id, hash, score, listed, manager, language, consent,
-            enrollment, holds, reviews, first_key, last_key, phone_key
+            enrollment, holds, reviews, first_key, last_key, phone_key, card, version_id
         FROM changes JOIN versions ON changes.version = versions.version_id
         ON CONFLICT (tenant, measure_year, member_id) DO UPDATE SET
             version_id = EXCLUDED.version_id, fingerprint = EXCLUDED.fingerprint,
             score = EXCLUDED.score, listed = EXCLUDED.listed, base_manager = EXCLUDED.base_manager,
             language = EXCLUDED.language, consent = EXCLUDED.consent, enrollment = EXCLUDED.enrollment,
             holds = EXCLUDED.holds, reviews = EXCLUDED.reviews, first_key = EXCLUDED.first_key,
-            last_key = EXCLUDED.last_key, phone_key = EXCLUDED.phone_key;
+            last_key = EXCLUDED.last_key, phone_key = EXCLUDED.phone_key,
+            worklist_json = EXCLUDED.worklist_json, worklist_version = EXCLUDED.worklist_version;
 
         INSERT INTO aliases (tenant, measure_year, source_id, member_id)
         SELECT tenant, measure_year, jsonb_array_elements_text(body->'Aliases'), member_id

@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json;
 using Highland.Domain;
 
@@ -6,18 +7,15 @@ namespace Highland.Feeds;
 public static class SafetyEvidence
 {
     // A rejected row or an interrupted chain can still contain an independently valid stop signal.
-    public static IEnumerable<Evidence> Extract(Snapshot batch, bool interrupted)
+    public static IEnumerable<Evidence> Extract(Snapshot batch, IEnumerable<Evidence> uncommitted)
     {
-        if (interrupted)
+        foreach (var row in uncommitted)
         {
-            foreach (var row in batch.Facts.Where(f => f.Feed == HighlandExport.Members))
-            {
-                var member = JsonSerializer.Deserialize<MemberFact>(row.Body)!;
-                var signal = Signal(member.MemberId, member.Snapshot, member.EffectiveAt, member.Consent == Consent.Revoked,
-                    member.Enrollment == Enrollment.Deceased, member.LastContact, row.Page, row.Row);
-                if (signal is not null)
-                    yield return signal;
-            }
+            var member = JsonSerializer.Deserialize<MemberFact>(row.Body)!;
+            foreach (var signal in Signals(member.MemberId, member.Snapshot, member.EffectiveAt, member.Consent == Consent.Revoked,
+                member.Enrollment == Enrollment.Deceased, member.LastContact?.Outcome, member.LastContact?.At,
+                member.Phone, row.Page, row.Row))
+                yield return signal;
         }
 
         foreach (var issue in batch.Rejections.Where(r => r.Feed == HighlandExport.Members && r.Payload.Length > 0))
@@ -28,24 +26,30 @@ public static class SafetyEvidence
             var root = payload.RootElement;
             if (issue.Row > 0)
             {
-                if (FromRow(root, batch.Date, issue.Page, issue.Row) is { } signal)
+                foreach (var signal in FromRow(root, batch.Date, issue.Page, issue.Row))
                     yield return signal;
             }
             else if (root.ValueKind == JsonValueKind.Object && root.TryGetProperty("data", out var rows)
                 && rows.ValueKind == JsonValueKind.Array)
             {
+                // Never borrow another page's date. An undated stop sorts before dated facts
+                // so a permissive winner still requires explicit safety confirmation.
+                DateOnly date = default;
+                if (root.TryGetProperty("snapshot_date", out var value) && value.ValueKind == JsonValueKind.String)
+                    DateOnly.TryParseExact(value.GetString(), "yyyy-MM-dd", CultureInfo.InvariantCulture,
+                        DateTimeStyles.None, out date);
                 var position = 0;
                 foreach (var row in rows.EnumerateArray())
-                    if (FromRow(row, batch.Date, issue.Page, ++position) is { } signal)
+                    foreach (var signal in FromRow(row, date, issue.Page, ++position))
                         yield return signal;
             }
         }
     }
 
-    private static Evidence? FromRow(JsonElement row, DateOnly date, int page, int position)
+    private static IEnumerable<Evidence> FromRow(JsonElement row, DateOnly date, int page, int position)
     {
         if (HighlandExport.MemberId(row) is not { } id)
-            return null;
+            return [];
         string? Value(string name) => row.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String
             ? v.GetString()?.Trim() : null;
         var at = new DateTimeOffset(date.ToDateTime(TimeOnly.MinValue, DateTimeKind.Utc));
@@ -53,20 +57,26 @@ public static class SafetyEvidence
         var time = Canonical.Instant(Value("last_contact_at"));
         var revoked = string.Equals(Value("outreach_consent"), "revoked", StringComparison.OrdinalIgnoreCase);
         var deceased = string.Equals(Value("enrollment_status"), "deceased", StringComparison.OrdinalIgnoreCase);
-        return Signal(id, date, at, revoked || outcome == Disposition.OptOut && time is null,
-            deceased || outcome == Disposition.ReportedDeceased && time is null,
-            outcome.HasValue && time.HasValue ? new Contact(time.Value, outcome.Value) : null, page, position);
+        return Signals(id, date, at, revoked, deceased, outcome, time, Value("phone"), page, position);
     }
 
-    private static Evidence? Signal(string id, DateOnly snapshot, DateTimeOffset at, bool revoked, bool deceased,
-        Contact? contact, int page, int row)
+    private static IEnumerable<Evidence> Signals(string id, DateOnly snapshot, DateTimeOffset at, bool revoked,
+        bool deceased, Disposition? outcome, DateTimeOffset? time, string? phone, int page, int row)
     {
-        if (contact?.Outcome is not (Disposition.OptOut or Disposition.ReportedDeceased))
-            contact = null;
+        if (outcome == Disposition.WrongNumber)
+        {
+            // This phone is evidence for channel suppression, not an identity or contact-field update.
+            var block = new PhoneStop(id, Canonical.Phone(phone), time);
+            yield return new("channel", page, row, id, Canonical.Fingerprint(block), JsonSerializer.Serialize(block));
+        }
+        revoked |= outcome == Disposition.OptOut && time is null;
+        deceased |= outcome == Disposition.ReportedDeceased && time is null;
+        var contact = time.HasValue && outcome is Disposition.OptOut or Disposition.ReportedDeceased
+            ? new Contact(time.Value, outcome.Value) : null;
         if (!revoked && !deceased && contact is null)
-            return null;
+            yield break;
         var signal = new MemberFact(id, snapshot, at, null, null, null, null, null, null, null, null, [],
             contact, revoked ? Consent.Revoked : null, deceased ? Enrollment.Deceased : null);
-        return new("safety", page, row, id, Canonical.Fingerprint(signal), JsonSerializer.Serialize(signal));
+        yield return new("safety", page, row, id, Canonical.Fingerprint(signal), JsonSerializer.Serialize(signal));
     }
 }

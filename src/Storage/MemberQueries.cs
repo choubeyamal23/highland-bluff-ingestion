@@ -4,7 +4,11 @@ using Npgsql;
 
 namespace Highland.Storage;
 
-public sealed record CurrentMember(MemberState State, Guid VersionId, string? Manager, bool RoutingConflict);
+public sealed record CurrentMember(MemberState State, Guid VersionId, string? Manager, bool RoutingConflict)
+{
+    public CurrentCard Card => new(State.Card, VersionId, Manager, RoutingConflict);
+}
+public sealed record CurrentCard(MemberCard State, Guid VersionId, string? Manager, bool RoutingConflict);
 
 public static class MemberQueries
 {
@@ -46,15 +50,44 @@ public static class MemberQueries
             """, Read, ct, ("after", after), ("prefix", prefix), ("phone", Canonical.Phone(term)), ("take", take));
     }
 
-    public static Task<List<CurrentMember>> WorklistAsync(TenantSession session, string? manager, bool? unassigned,
-        string? language, int? score, string? after, int take, CancellationToken ct) =>
-        session.QueryAsync(Select + """
-            AND m.listed
-            AND (@manager::text IS NULL OR upper(m.manager) = @manager)
-            AND (@unassigned::boolean IS NULL OR (m.manager IS NULL) = @unassigned)
-            AND (@language::text IS NULL OR m.language = @language)
-            AND (@after::text IS NULL OR m.score < @score OR (m.score = @score AND m.member_id > @after))
-            ORDER BY m.score DESC, m.member_id ASC LIMIT @take
-            """, Read, ct, ("manager", manager?.ToUpperInvariant()), ("unassigned", unassigned), ("language", language),
-            ("after", after), ("score", score), ("take", take));
+    public static Task<List<CurrentCard>> WorklistAsync(TenantSession session, string? manager, bool? unassigned,
+        string? language, int? score, string? after, int take, CancellationToken ct)
+    {
+        // Fixed fragments keep generic prepared plans indexable even for empty or very sparse teams.
+        var byLanguage = language is null ? "" : "AND language = @language";
+        var seek = after is null ? "" : "AND (-score, member_id) > (-@score::smallint, @after)";
+        string Route(string column) => manager is not null ? $"upper({column}) = upper(@manager)"
+            : unassigned is true ? $"upper({column}) IS NULL" : unassigned is false ? $"{column} IS NOT NULL" : "true";
+        return session.QueryAsync($"""
+            WITH eligible AS NOT MATERIALIZED (
+                SELECT -score AS priority, member_id, version_id, base_manager,
+                    CASE WHEN worklist_version = version_id THEN worklist_json END AS worklist_json FROM members
+                WHERE tenant = @tenant AND measure_year = @year AND listed
+                    {byLanguage} {seek}
+            ), overrides AS MATERIALIZED (
+                SELECT member_id, manager, routing_conflict FROM active_coverage
+                WHERE tenant = @tenant AND measure_year = @year
+            ), candidates AS (
+                (SELECT priority, member_id, version_id, base_manager AS manager, false AS routing_conflict, worklist_json
+                 FROM eligible WHERE member_id NOT IN (SELECT member_id FROM overrides)
+                    AND {Route("base_manager")}
+                 ORDER BY priority, member_id LIMIT @take)
+                UNION ALL
+                (SELECT e.priority, e.member_id, e.version_id, o.manager, o.routing_conflict, e.worklist_json
+                 FROM overrides o JOIN eligible e ON e.member_id = o.member_id
+                 WHERE {Route("o.manager")}
+                 ORDER BY e.priority, e.member_id LIMIT @take)
+            )
+            SELECT worklist_json, version_id, manager, routing_conflict,
+                CASE WHEN worklist_json IS NULL THEN (
+                    SELECT body::text FROM member_versions v
+                    WHERE v.tenant = @tenant AND v.version_id = candidates.version_id
+                ) END AS legacy_body
+            FROM candidates
+            ORDER BY priority, member_id LIMIT @take
+            """, r => new CurrentCard(r.IsDBNull(0) ? JsonSerializer.Deserialize<MemberState>(r.GetString(4))!.Card
+                : JsonSerializer.Deserialize<MemberCard>(r.GetString(0))!, r.GetGuid(1),
+                r.IsDBNull(2) ? null : r.GetString(2), r.GetBoolean(3)),
+            ct, ("manager", manager), ("language", language), ("after", after), ("score", score), ("take", take));
+    }
 }

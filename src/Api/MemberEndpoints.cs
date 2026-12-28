@@ -22,17 +22,16 @@ public static class MemberEndpoints
         app.MapGet("/managers", Managers);
     }
 
-    private static async Task<IResult> Lookup(LookupRequest request, HttpContext context, Database db, Policy policy,
+    private static async Task<IResult> Lookup(LookupRequest request, HttpContext context, Policy policy,
         CancellationToken ct)
     {
         if (Canonical.Id(request.MemberId) is not { } id)
             return Results.BadRequest(new { error = "invalid_member_id" });
-        await using var session = await db.OpenAsync(context.Caller(), ct);
-        var row = await MemberQueries.FindAsync(session, id, ct);
+        var row = await MemberQueries.FindAsync(context.Store(), id, ct);
         return row is null ? Results.NotFound() : Results.Ok(new Detail(row, policy, DateTimeOffset.UtcNow));
     }
 
-    private static async Task<IResult> Search(SearchRequest request, HttpContext context, Database db, Policy policy,
+    private static async Task<IResult> Search(SearchRequest request, HttpContext context, Policy policy,
         CancellationToken ct)
     {
         var limit = request.Limit ?? PageSize;
@@ -41,17 +40,16 @@ public static class MemberEndpoints
             || Canonical.Text(request.Term) is not { } term)
             return Results.BadRequest(new { error = "invalid_search" });
 
-        await using var session = await db.OpenAsync(context.Caller(), ct);
-        var rows = await MemberQueries.SearchAsync(session, term, after, limit + 1, ct);
+        var rows = await MemberQueries.SearchAsync(context.Store(), term, after, limit + 1, ct);
         var now = DateTimeOffset.UtcNow;
         return Results.Ok(new
         {
-            items = rows.Take(limit).Select(row => new Summary(row, policy, now)),
+            items = rows.Take(limit).Select(row => new Summary(row.Card, policy, now)),
             next = rows.Count > limit ? rows[limit - 1].State.MemberId : null
         });
     }
 
-    private static async Task<IResult> Worklist(WorklistRequest request, HttpContext context, Database db,
+    private static async Task<IResult> Worklist(WorklistRequest request, HttpContext context,
         Policy policy, CancellationToken ct)
     {
         var limit = request.Limit ?? PageSize;
@@ -63,8 +61,7 @@ public static class MemberEndpoints
             || request.After is not null && (after is null || request.After.Score is < 1 or > 2))
             return Results.BadRequest(new { error = "invalid_worklist_filter" });
 
-        await using var session = await db.OpenAsync(context.Caller(), ct);
-        var rows = await MemberQueries.WorklistAsync(session, manager, request.Unassigned, language, request.After?.Score,
+        var rows = await MemberQueries.WorklistAsync(context.Store(), manager, request.Unassigned, language, request.After?.Score,
             after, limit + 1, ct);
         var now = DateTimeOffset.UtcNow;
         return Results.Ok(new
@@ -74,13 +71,12 @@ public static class MemberEndpoints
         });
     }
 
-    private static async Task<IResult> Precontact(PrecontactRequest request, HttpContext context, Database db,
+    private static async Task<IResult> Precontact(PrecontactRequest request, HttpContext context,
         Policy policy, CancellationToken ct)
     {
         if (Canonical.Id(request.MemberId) is not { } id)
             return Results.BadRequest(new { error = "invalid_member_id" });
-        await using var session = await db.OpenAsync(context.Caller(), ct);
-        var row = await MemberQueries.FindAsync(session, id, ct);
+        var row = await MemberQueries.FindAsync(context.Store(), id, ct);
         if (row is null)
             return Results.NotFound();
         var now = DateTimeOffset.UtcNow;
@@ -98,18 +94,17 @@ public static class MemberEndpoints
         });
     }
 
-    private static async Task<IResult> Managers(HttpContext context, Database db, CancellationToken ct)
+    private static async Task<IResult> Managers(HttpContext context, CancellationToken ct)
     {
-        await using var session = await db.OpenAsync(context.Caller(), ct);
-        var groups = await session.QueryAsync("""
-            SELECT manager, count(*) FROM routed_members
+        var groups = await context.Store().QueryAsync("""
+            SELECT min(manager), count(*) FROM routed_members
             WHERE tenant = @tenant AND measure_year = @year AND listed
-            GROUP BY manager ORDER BY manager NULLS LAST
+            GROUP BY upper(manager) ORDER BY min(manager) NULLS LAST
             """, r => new { care_manager = r.IsDBNull(0) ? null : r.GetString(0), listed = r.GetInt64(1) }, ct);
         return Results.Ok(groups);
     }
 
-    private class Summary(CurrentMember row, Policy policy, DateTimeOffset now)
+    private class Summary(CurrentCard row, Policy policy, DateTimeOffset now)
     {
         public string MemberId => row.State.MemberId;
         public Guid VersionId => row.VersionId;
@@ -121,7 +116,7 @@ public static class MemberEndpoints
         public string? PreferredLanguage => row.State.PreferredLanguage;
         public bool LanguageSupportRequired => row.State.LanguageSupport;
         public int Score => row.State.Score;
-        public string[] OpenGaps => row.State.Gaps.Open;
+        public string[] OpenGaps => row.State.OpenGaps;
         public Consent? OutreachConsent => row.State.Consent;
         public Enrollment? EnrollmentStatus => row.State.Enrollment;
         public DateTimeOffset? LastContactAt => row.State.LastContact?.At;
@@ -132,7 +127,7 @@ public static class MemberEndpoints
         public string[] ReviewReasons => row.State.ReviewReasons;
     }
 
-    private sealed class Detail(CurrentMember row, Policy policy, DateTimeOffset now) : Summary(row, policy, now)
+    private sealed class Detail(CurrentMember row, Policy policy, DateTimeOffset now) : Summary(row.Card, policy, now)
     {
         public string[] Aliases { get; } = row.State.Aliases;
         public int? BirthYear { get; } = row.State.BirthYear;

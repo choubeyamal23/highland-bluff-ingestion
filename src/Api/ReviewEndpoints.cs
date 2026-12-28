@@ -19,13 +19,13 @@ public static class ReviewEndpoints
         app.MapPost("/admin/confirm-safety", ConfirmSafety);
     }
 
-    private static async Task<IResult> Queue(ReviewFilter filter, HttpContext context, Database db, CancellationToken ct)
+    private static async Task<IResult> Queue(ReviewFilter filter, HttpContext context, CancellationToken ct)
     {
         var limit = filter.Limit ?? 50;
         var offset = filter.Offset ?? 0;
         if (limit is < 1 or > 50 || offset is < 0 or > 1_000_000)
             return Results.BadRequest(new { error = "invalid_page" });
-        await using var session = await db.OpenAsync(context.Caller(), ct);
+        var session = context.Store();
         var now = DateTimeOffset.UtcNow;
         var rows = await session.QueryAsync("""
             SELECT r.reason, r.safety, r.opened_at, m.version_id, v.body::text
@@ -52,7 +52,7 @@ public static class ReviewEndpoints
         return Results.Ok(new { items = rows.Take(limit), next_offset = rows.Count > limit ? offset + limit : (int?)null });
     }
 
-    private static async Task<IResult> DecideIdentity(IdentityAction request, HttpContext context, Database db,
+    private static async Task<IResult> DecideIdentity(IdentityAction request, HttpContext context,
         Projection projection, CancellationToken ct)
     {
         if (Canonical.Id(request.MemberId) is not { } id || Canonical.Id(request.OtherId) is not { } other
@@ -61,7 +61,7 @@ public static class ReviewEndpoints
             return Results.BadRequest(new { error = "invalid_identity_request" });
         var pair = Pair.Of(id, other);
         var link = request.Decision == "link";
-        await using var session = await db.OpenAsync(context.Caller(), ct);
+        var session = context.Store();
         await using var transaction = await session.BeginAsync(ct);
         await session.LockAsync(true, ct);
         var a = await MemberQueries.FindAsync(session, id, ct);
@@ -97,12 +97,12 @@ public static class ReviewEndpoints
         return Results.Ok(new { reference, changed });
     }
 
-    private static async Task<IResult> Acknowledge(ReviewAction request, HttpContext context, Database db, CancellationToken ct)
+    private static async Task<IResult> Acknowledge(ReviewAction request, HttpContext context, CancellationToken ct)
     {
         if (Canonical.Id(request.MemberId) is not { } id || request.VersionId is null
             || Canonical.Text(request.Reason) is not { } reason)
             return Results.BadRequest(new { error = "invalid_review" });
-        await using var session = await db.OpenAsync(context.Caller(), ct);
+        var session = context.Store();
         await using var transaction = await session.BeginAsync(ct);
         await session.LockAsync(true, ct);
         var member = await MemberQueries.FindAsync(session, id, ct);
@@ -126,14 +126,14 @@ public static class ReviewEndpoints
         return Results.Ok(new { reference });
     }
 
-    private static async Task<IResult> ConfirmSafety(ReviewAction request, HttpContext context, Database db,
+    private static async Task<IResult> ConfirmSafety(ReviewAction request, HttpContext context,
         Projection projection, CancellationToken ct)
     {
-        if (context.Caller().Actor != Access.SafetyLead)
+        if (context.Store().Caller.Actor != Access.SafetyLead)
             return Results.StatusCode(403);
         if (Canonical.Id(request.MemberId) is not { } id || request.VersionId is null || request.Reason != "safety_confirmation")
             return Results.BadRequest(new { error = "invalid_review" });
-        await using var session = await db.OpenAsync(context.Caller(), ct);
+        var session = context.Store();
         await using var transaction = await session.BeginAsync(ct);
         await session.LockAsync(true, ct);
         var row = await MemberQueries.FindAsync(session, id, ct);

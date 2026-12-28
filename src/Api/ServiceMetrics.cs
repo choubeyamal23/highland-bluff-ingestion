@@ -20,7 +20,7 @@ public sealed class ServiceMetrics
 
     public void Record(HttpContext context, long started)
     {
-        if (context.Items[typeof(Caller)] is not Caller caller)
+        if (context.Items[typeof(TenantSession)] is not TenantSession session)
             return;
         // Use only known route templates, never request paths, query strings or caller-provided labels.
         var name = (context.GetEndpoint() as RouteEndpoint)?.RoutePattern.RawText switch
@@ -37,13 +37,12 @@ public sealed class ServiceMetrics
             return;
         var elapsed = Stopwatch.GetElapsedTime(started);
         var success = !context.RequestAborted.IsCancellationRequested && context.Response.StatusCode is >= 200 and < 300;
-        timings.GetOrAdd((caller.Tenant, name), _ => new Timings()).Record(elapsed, success);
+        timings.GetOrAdd((session.Caller.Tenant, name), _ => new Timings()).Record(elapsed, success);
     }
 
-    public async Task<IResult> RenderAsync(HttpContext context, Database db, CancellationToken ct)
+    public async Task<IResult> RenderAsync(TenantSession session, CancellationToken ct)
     {
-        var caller = context.Caller();
-        await using var session = await db.OpenAsync(caller, ct);
+        var caller = session.Caller;
         using var status = JsonDocument.Parse(await Status.ReadAsync(session, ct));
         var root = status.RootElement;
         var counts = root.GetProperty("counts");

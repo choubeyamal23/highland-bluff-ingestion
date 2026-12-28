@@ -157,6 +157,55 @@ public sealed partial class ServiceTests
     }
 
     [Fact]
+    public async Task Legacy_projection_inserts_and_updates_never_serve_a_missing_or_stale_card()
+    {
+        await using var app = await pg.CreateAsync();
+        await app.AuthorizeAsync();
+        await SeedAsync(app, Original);
+        await using var legacy = app.Source.CreateCommand("""
+            INSERT INTO member_versions (tenant, version_id, measure_year, member_id, body)
+            SELECT tenant, @next, measure_year, member_id, body || '{"PreferredLanguage":"vi"}'::jsonb
+            FROM member_versions WHERE tenant = @tenant;
+            UPDATE members SET version_id = @next, language = 'vi' WHERE tenant = @tenant;
+            """);
+        legacy.Parameters.AddWithValue("tenant", Access.Tenant);
+        legacy.Parameters.AddWithValue("next", Guid.NewGuid());
+        await legacy.ExecuteNonQueryAsync();
+        var updated = Assert.Single(await WorklistAsync(app.Client));
+        Assert.Equal("vi", updated.GetProperty("preferred_language").GetString());
+
+        legacy.CommandText = """
+            DELETE FROM members WHERE tenant = @tenant;
+            INSERT INTO members (tenant, measure_year, member_id, version_id, fingerprint, score, listed, holds, reviews)
+            SELECT tenant, measure_year, member_id, version_id, 'legacy', 2, true, '{}', '{}'
+            FROM member_versions WHERE tenant = @tenant AND version_id = @next;
+            """;
+        await legacy.ExecuteNonQueryAsync();
+        var inserted = Assert.Single(await WorklistAsync(app.Client));
+        Assert.Equal("vi", inserted.GetProperty("preferred_language").GetString());
+    }
+
+    [Fact]
+    public async Task Manager_case_variants_form_one_partition_across_base_and_override_assignments()
+    {
+        await using var app = await pg.CreateAsync();
+        await app.AuthorizeAsync();
+        await SeedAsync(app, Original, Original with { MemberId = "TEST-B", BirthYear = 1979, CareManager = "Team-A" },
+            Original with { MemberId = "TEST-C", BirthYear = 1978, CareManager = "backup" });
+        await PostAsync(app.Client, "/admin/coverage", new
+        {
+            member_id = "TEST-C", care_manager = "TEAM-A",
+            starts_at = DateTimeOffset.UtcNow.AddHours(-1), ends_at = DateTimeOffset.UtcNow.AddHours(1)
+        });
+        var groups = await app.Client.GetFromJsonAsync<JsonElement>("/managers");
+        Assert.Equal(1, groups.GetArrayLength());
+        Assert.Equal(3, groups[0].GetProperty("listed").GetInt32());
+        var matches = await WorklistAsync(app.Client, "tEaM-a", limit: 1);
+        Assert.Equal(["TEST-A", "TEST-B", "TEST-C"], matches.Select(Id));
+        Assert.Empty(await WorklistAsync(app.Client, "backup"));
+    }
+
+    [Fact]
     public async Task Effective_coverage_routes_only_that_member_and_refuses_alias_overlaps()
     {
         await using var app = await pg.CreateAsync();

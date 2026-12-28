@@ -6,6 +6,7 @@ public sealed class RecordSet
     public List<MemberFact> Members { get; } = [];
     public List<ClaimFact> Claims { get; } = [];
     public List<OutcomeFact> Outcomes { get; } = [];
+    public List<PhoneStop> PhoneStops { get; } = [];
     public Dictionary<Pair, bool> Decisions { get; } = [];
     public Dictionary<string, Guid> Separations { get; } = [];
     public HashSet<string> Confirmations { get; } = [];
@@ -21,6 +22,7 @@ public static class Reconciliation
         var members = data.Members.ToLookup(f => f.MemberId);
         var claims = data.Claims.ToLookup(f => f.MemberId);
         var outcomes = data.Outcomes.ToLookup(f => f.MemberId);
+        var stops = data.PhoneStops.ToLookup(f => f.MemberId);
         var conflicts = data.Claims.Where(c => c.ClaimId is not null).Distinct()
             .GroupBy(c => c.ClaimId).Where(g => g.Count() > 1)
             .SelectMany(g => g.Select(c => c.MemberId)).ToHashSet();
@@ -41,7 +43,7 @@ public static class Reconciliation
             if (aliases.Any(data.HeldAliases.Contains)) holds.Add("quarantine");
             if (aliases.Any(conflicts.Contains)) holds.Add("claim_conflict");
             return facts.Resolve(policy, evidence, history, group.PossibleMatches, holds,
-                data.Confirmations, separations);
+                data.Confirmations, separations, aliases.SelectMany(a => stops[a]).ToArray());
         }
     }
 }

@@ -4,6 +4,7 @@ namespace Highland.Storage;
 
 public sealed class TenantSession(NpgsqlConnection connection, Caller caller, int year) : IAsyncDisposable
 {
+    public Caller Caller => caller;
     public Task<NpgsqlTransaction> BeginAsync(CancellationToken ct) => connection.BeginTransactionAsync(ct).AsTask();
 
     public async Task<bool> LockAsync(bool wait, CancellationToken ct)

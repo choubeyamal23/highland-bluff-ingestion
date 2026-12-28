@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text;
+using Highland.Storage;
 using Npgsql;
 
 namespace Highland;
@@ -64,15 +65,33 @@ public sealed class Access(Database database, IConfiguration config)
         return Results.Ok(new SessionGrant(token, "Bearer", LifetimeSeconds));
     }
 
-    public async Task<Caller?> ValidateAsync(HttpRequest request, CancellationToken ct)
+    public async Task<TenantSession?> ValidateAsync(HttpRequest request, CancellationToken ct)
     {
         if (BearerDigest(request) is not { } digest)
             return null;
-        await using var cmd = database.Source.CreateCommand("""
+        var connection = await database.Source.OpenConnectionAsync(ct);
+        TenantSession? session = null;
+        try
+        {
+            var caller = await LookupAsync(connection, digest, ct);
+            if (caller is not null)
+                session = database.Bind(connection, caller);
+            return session;
+        }
+        finally
+        {
+            if (session is null)
+                await connection.DisposeAsync();
+        }
+    }
+
+    private async Task<Caller?> LookupAsync(NpgsqlConnection connection, byte[] digest, CancellationToken ct)
+    {
+        await using var cmd = new NpgsqlCommand("""
             SELECT t.tenant, t.actor, s.tenant IS NOT NULL AS sandbox, s.expires_at > now() AS active
             FROM access_tokens t LEFT JOIN review_sandboxes s ON s.tenant = t.tenant
             WHERE t.digest = @digest AND t.expires_at > now()
-            """);
+            """, connection);
         cmd.Parameters.AddWithValue("digest", digest);
         await using var reader = await cmd.ExecuteReaderAsync(ct);
         if (!await reader.ReadAsync(ct))

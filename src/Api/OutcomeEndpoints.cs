@@ -16,7 +16,7 @@ public static class OutcomeEndpoints
         app.MapPost("/outcomes/history", History);
     }
 
-    private static async Task<IResult> Write(OutcomeRequest request, HttpContext context, Database db,
+    private static async Task<IResult> Write(OutcomeRequest request, HttpContext context,
         Projection projection, CancellationToken ct)
     {
         if (Canonical.Id(request.MemberId) is not { } id
@@ -29,7 +29,7 @@ public static class OutcomeEndpoints
         // PostgreSQL stores instants at microsecond precision.
         var occurred = instant.AddTicks(-(instant.Ticks % 10));
         var hash = Canonical.Fingerprint(new { id, outcome, occurred, request.VersionId });
-        await using var session = await db.OpenAsync(context.Caller(), ct);
+        var session = context.Store();
         await using var transaction = await session.BeginAsync(ct);
         await session.LockAsync(true, ct);
         var existing = (await session.QueryAsync("""
@@ -69,14 +69,14 @@ public static class OutcomeEndpoints
         return Results.Json(new { status = "recorded", entry_id = entry }, statusCode: 201);
     }
 
-    private static async Task<IResult> History(HistoryRequest request, HttpContext context, Database db, CancellationToken ct)
+    private static async Task<IResult> History(HistoryRequest request, HttpContext context, CancellationToken ct)
     {
         var limit = request.Limit ?? 50;
         var after = Canonical.Instant(request.After?.OccurredAt);
         if (Canonical.Id(request.MemberId) is not { } id || limit is < 1 or > 50
             || request.After is not null && (after is null || request.After.EntryId is null || request.After.EntryId == Guid.Empty))
             return Results.BadRequest(new { error = "invalid_history_filter" });
-        await using var session = await db.OpenAsync(context.Caller(), ct);
+        var session = context.Store();
         var row = await MemberQueries.FindAsync(session, id, ct);
         if (row is null)
             return Results.NotFound();

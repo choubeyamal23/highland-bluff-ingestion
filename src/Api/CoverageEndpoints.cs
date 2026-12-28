@@ -13,14 +13,14 @@ public static class CoverageEndpoints
         app.MapPost("/admin/coverage/history", History);
     }
 
-    private static async Task<IResult> Assign(CoverageRequest request, HttpContext context, Database db, CancellationToken ct)
+    private static async Task<IResult> Assign(CoverageRequest request, HttpContext context, CancellationToken ct)
     {
         if (Canonical.Id(request.MemberId) is not { } id || Canonical.Text(request.CareManager) is not { } manager
             || Canonical.Instant(request.StartsAt) is not { } start || Canonical.Instant(request.EndsAt) is not { } end
             || end - start < TimeSpan.FromSeconds(1))
             return Results.BadRequest(new { error = "invalid_coverage" });
 
-        await using var session = await db.OpenAsync(context.Caller(), ct);
+        var session = context.Store();
         await using var transaction = await session.BeginAsync(ct);
         await session.LockAsync(true, ct);
         var member = await MemberQueries.FindAsync(session, id, ct);
@@ -43,11 +43,11 @@ public static class CoverageEndpoints
         return Results.Json(new { reference }, statusCode: 201);
     }
 
-    private static async Task<IResult> History(LookupRequest request, HttpContext context, Database db, CancellationToken ct)
+    private static async Task<IResult> History(LookupRequest request, HttpContext context, CancellationToken ct)
     {
         if (Canonical.Id(request.MemberId) is not { } id)
             return Results.BadRequest(new { error = "invalid_member_id" });
-        await using var session = await db.OpenAsync(context.Caller(), ct);
+        var session = context.Store();
         var member = await MemberQueries.FindAsync(session, id, ct);
         if (member is null)
             return Results.NotFound();
