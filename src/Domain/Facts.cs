@@ -26,7 +26,8 @@ public sealed record MemberFact(
     string[] Gaps,
     Contact? LastContact,
     Consent? Consent,
-    Enrollment? Enrollment);
+    Enrollment? Enrollment,
+    bool InvalidRiskTier = false);
 
 public sealed record ClaimFact(
     string MemberId,

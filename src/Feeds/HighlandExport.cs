@@ -10,7 +10,19 @@ public static class HighlandExport
 {
     public const string Members = "members";
     public const string Claims = "claims";
+    public const string Metadata = "metadata";
     public const int PageSize = 50;
+
+    public static void CheckDictionary(JsonElement root)
+    {
+        string[] required = ["mbr_id", "risk_tier", "open_gaps", "last_contact_at", "outreach_consent", "enrollment_status"];
+        if (root.ValueKind != JsonValueKind.Object || Text(root, "api_version") != "v1"
+            || !root.TryGetProperty("pagination", out var pages) || pages.ValueKind != JsonValueKind.Object
+            || Text(pages, "style") != "page" || Number(pages, "page_size") != PageSize
+            || !root.TryGetProperty("fields", out var fields) || fields.ValueKind != JsonValueKind.Object
+            || required.Any(field => Text(fields, field, 1024) is null))
+            throw new InvalidFeed("metadata_contract_changed");
+    }
 
     public static MemberFact Member(JsonElement row, DateOnly snapshot)
     {
@@ -18,9 +30,15 @@ public static class HighlandExport
         var year = Number(row, "birth_year");
         if (year < snapshot.Year - 125 || year > snapshot.Year)
             throw new InvalidFeed("invalid_birth_year");
-        var tier = Number(row, "risk_tier");
-        if (tier is < 1 or > 4)
-            throw new InvalidFeed("invalid_risk_tier");
+        int? tier = null;
+        var invalidTier = false;
+        if (row.TryGetProperty("risk_tier", out var risk) && risk.ValueKind != JsonValueKind.Null)
+        {
+            if (risk.ValueKind == JsonValueKind.Number && risk.TryGetInt32(out var number))
+                tier = number;
+            else
+                invalidTier = true;
+        }
         var language = Text(row, "preferred_language");
         if (language is not null)
             language = Canonical.Language(language) ?? throw new InvalidFeed("invalid_language");
@@ -50,7 +68,7 @@ public static class HighlandExport
         var effective = new DateTimeOffset(snapshot.ToDateTime(TimeOnly.MinValue, DateTimeKind.Utc));
         return new(id, snapshot, effective, Text(row, "first_name"), Text(row, "last_name"), sex,
             year, Phone(row), language, Text(row, "care_manager"), tier,
-            Gaps(row), contact, consent, enrollment);
+            Gaps(row), contact, consent, enrollment, invalidTier);
     }
 
     public static Disposition? Outcome(string? text) => text?.Trim().ToLowerInvariant() switch

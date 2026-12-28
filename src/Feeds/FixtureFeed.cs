@@ -21,12 +21,16 @@ public sealed class FixtureFeed(string directory)
         List<Rejection> rejections = [];
         var pages = 1;
         DateOnly snapshot = default;
-        var feed = Members;
-        var page = 1;
+        var feed = Metadata;
+        var page = 0;
         byte[] bytes = [];
         try
         {
-            for (; page <= pages; page++)
+            bytes = await File.ReadAllBytesAsync(Path.Combine(directory, "metadata.json"), ct);
+            using var dictionary = Parse(bytes);
+            CheckDictionary(dictionary.RootElement);
+            feed = Members;
+            for (page = 1; page <= pages; page++)
             {
                 bytes = [];
                 bytes = await File.ReadAllBytesAsync(Path.Combine(directory, $"members_page_{page}.json"), ct);

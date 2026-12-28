@@ -35,13 +35,13 @@ public static class ApiHost
             options.OnRejected = (context, _) =>
             {
                 context.HttpContext.Response.StatusCode = 429;
-                context.HttpContext.Response.Headers.RetryAfter = "1";
+                context.HttpContext.Response.Headers.RetryAfter = "10";
                 return ValueTask.CompletedTask;
             };
             options.AddFixedWindowLimiter("exchange", o =>
             {
-                o.Window = TimeSpan.FromSeconds(1);
-                o.PermitLimit = 5;
+                o.Window = TimeSpan.FromSeconds(10);
+                o.PermitLimit = 10;
             });
         });
 

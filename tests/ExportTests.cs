@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Highland.Domain;
 using Highland.Feeds;
 
@@ -21,6 +22,38 @@ public sealed class ExportTests
         Assert.Equal([50, 50, 15], members.GroupBy(m => m.Page).Select(g => g.Count()));
         Assert.Equal(115, members.Select(m => m.MemberId).Distinct().Count());
         Assert.Equal(8, batch.Facts.Count(f => f.Feed == HighlandExport.Claims));
+    }
+
+    [Fact]
+    public async Task Dictionary_requires_the_supported_version_pagination_and_fields()
+    {
+        var original = await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, "fixtures", "metadata.json"));
+        HighlandExport.CheckDictionary(JsonSerializer.Deserialize<JsonElement>(original));
+        foreach (var change in new Action<JsonNode>[]
+        {
+            n => n["api_version"] = "unsupported",
+            n => n["pagination"]!["style"] = "cursor",
+            n => n["pagination"]!["page_size"] = 25,
+            n => n["fields"]!.AsObject().Remove("outreach_consent")
+        })
+        {
+            var dictionary = JsonNode.Parse(original)!;
+            change(dictionary);
+            Assert.Throws<InvalidFeed>(() => HighlandExport.CheckDictionary(JsonSerializer.SerializeToElement(dictionary)));
+        }
+    }
+
+    [Fact]
+    public void Optional_risk_is_not_an_eligibility_or_ranking_rule()
+    {
+        Assert.Equal(99, Member("""{"mbr_id":"T","risk_tier":99}""").RiskTier);
+        var row = Member("""{"mbr_id":"T","risk_tier":"novel","open_gaps":["CBP"]}""");
+        var data = new RecordSet();
+        data.Members.Add(row);
+        var member = Assert.Single(Reconciliation.Build(MergeTests.Rules, data));
+        Assert.True(member.Listed);
+        Assert.Equal(1, member.Score);
+        Assert.Contains("invalid_risk_tier", member.ReviewReasons);
     }
 
     [Fact]

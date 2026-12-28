@@ -99,6 +99,8 @@ public sealed class MemberMerge
         if (possibleMatches.Length > 0) holds.Add("ambiguous_identity");
         if (gaps.ClaimConflict) holds.Add("claim_conflict");
         if (gaps.UnmappedGap) reviews.Add("unmapped_gap");
+        if (events.FirstOrDefault(e => e.Fact.InvalidRiskTier || e.Fact.RiskTier.HasValue)?.Fact.InvalidRiskTier == true)
+            reviews.Add("invalid_risk_tier");
         if (consent is null or Consent.Unknown) reviews.Add("consent_review");
         if (enrollment is null) reviews.Add("enrollment_review");
         if (wrongNumber) reviews.Add("wrong_number");
