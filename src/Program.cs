@@ -2,6 +2,8 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using Highland;
 using Highland.Domain;
+using Highland.Feeds;
+using Highland.Storage;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.RateLimiting;
 using Npgsql;
@@ -30,6 +32,9 @@ public static class ApiHost
         builder.Services.AddHostedService(sp => sp.GetRequiredService<Database>());
         builder.Services.AddSingleton<Access>();
         builder.Services.AddSingleton(new Policy(builder.Configuration.GetRequiredSection("Policy").Get<PolicyOptions>()!));
+        builder.Services.AddSingleton(new FixtureFeed(Path.Combine(AppContext.BaseDirectory, "fixtures")));
+        builder.Services.AddSingleton<Projection>();
+        builder.Services.AddSingleton<Ingestion>();
         builder.Services.AddRateLimiter(options =>
         {
             options.OnRejected = (context, _) =>
@@ -55,6 +60,7 @@ public static class ApiHost
             health = "GET /health",
             readiness = "GET /ready",
             authentication = "POST /auth/token with Authorization: Bearer <reviewer key>. Use the returned access_token as Bearer for 15 minutes.",
+            start = "POST /ingest with {} to load the bundled synthetic export. GET /admin/status for run history and counts.",
             privacy = "Use JSON request bodies, never URL parameters."
         })).AllowAnonymous();
         app.MapGet("/health", () => Results.Ok(new { status = "alive" })).AllowAnonymous();
@@ -64,6 +70,23 @@ public static class ApiHost
         app.MapPost("/auth/token", (Access auth, HttpRequest request, CancellationToken ct) =>
             auth.ExchangeAsync(request, ct)).AllowAnonymous().RequireRateLimiting("exchange");
         app.MapGet("/session", (HttpContext context) => context.Caller());
+        app.MapPost("/ingest", async (IngestRequest? request, HttpContext context, FixtureFeed feed,
+            Ingestion ingestion, CancellationToken ct) =>
+        {
+            var report = await ingestion.ImportAsync(context.Caller(), await feed.ReadAsync(ct), request?.Page, ct);
+            var status = report.Status switch
+            {
+                "completed" => 200,
+                "rejected" => report.Error == "invalid_page" ? 400 : 409,
+                _ => 422
+            };
+            return Results.Json(report, statusCode: status);
+        });
+        app.MapGet("/admin/status", async (Database db, HttpContext context, CancellationToken ct) =>
+        {
+            await using var session = await db.OpenAsync(context.Caller(), ct);
+            return Results.Content(await Status.ReadAsync(session, ct), "application/json");
+        });
         return app;
     }
 
@@ -109,7 +132,8 @@ public static class ApiHost
                 NpgsqlException or TimeoutException => 503,
                 _ => 500
             };
-            Console.Error.WriteLine($"request_failed status={status}");
+            var reason = error is PostgresException pg ? pg.SqlState : error.GetType().Name;
+            Console.Error.WriteLine($"request_failed status={status} code={reason}");
             context.Response.StatusCode = status;
             await context.Response.WriteAsJsonAsync(new { error = status < 500 ? "invalid_request" : "unavailable" });
         }

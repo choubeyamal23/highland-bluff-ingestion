@@ -1,0 +1,156 @@
+using System.Text.Json;
+using Highland.Domain;
+using Highland.Feeds;
+
+namespace Highland.Storage;
+
+public sealed class Projection(Policy policy)
+{
+    private sealed record Previous(string MemberId, string Fingerprint, string[] Aliases);
+
+    public async Task<int> RefreshAsync(TenantSession session, CancellationToken ct)
+    {
+        var data = await LoadAsync(session, ct);
+        var previous = await session.QueryAsync("""
+            SELECT m.member_id, m.fingerprint, array_agg(a.source_id ORDER BY a.source_id)
+            FROM members m JOIN aliases a USING (tenant, measure_year, member_id)
+            WHERE m.tenant = @tenant AND m.measure_year = @year
+            GROUP BY m.member_id, m.fingerprint
+            """, r => new Previous(r.GetString(0), r.GetString(1), r.GetFieldValue<string[]>(2)), ct);
+        var groups = Identity.Resolve(policy, data.Members, data.Decisions).ToArray();
+        var byAlias = groups.SelectMany(g => g.Aliases.Select(a => (Id: a, Group: g))).ToDictionary(p => p.Id, p => p.Group);
+        foreach (var old in previous.Where(p => p.Aliases.Length > 1))
+        {
+            if (old.Aliases.All(a => byAlias[a] == byAlias[old.MemberId]))
+                continue;
+            // Separating aliases can remove a prior safety signal. Never silently resume contact.
+            var reference = Guid.NewGuid();
+            await session.ExecuteAsync("""
+                INSERT INTO separations (tenant, source_id, reference)
+                SELECT @tenant, unnest(@ids), @ref
+                ON CONFLICT (tenant, source_id) DO UPDATE SET reference = EXCLUDED.reference
+                """, ct, ("ids", old.Aliases), ("ref", reference));
+            foreach (var alias in old.Aliases)
+                data.Separations[alias] = reference;
+            await session.AuditAsync("separate", reference, "safety_hold", ct);
+        }
+
+        var members = Reconciliation.Build(policy, data, groups);
+        var prior = previous.ToDictionary(p => p.MemberId, p => p.Fingerprint);
+        var retired = prior.Keys.Except(members.Select(m => m.MemberId)).ToArray();
+        var changed = members.Select(m => (Member: m, Hash: Canonical.Fingerprint(m)))
+            .Where(p => p.Hash != prior.GetValueOrDefault(p.Member.MemberId)).ToArray();
+        if (retired.Length == 0 && changed.Length == 0)
+            return 0;
+
+        await session.ExecuteAsync("""
+            DELETE FROM members WHERE tenant = @tenant AND measure_year = @year AND member_id = ANY(@retired);
+            DELETE FROM aliases WHERE tenant = @tenant AND measure_year = @year AND member_id = ANY(@changed);
+            """, ct, ("retired", retired), ("changed", changed.Select(p => p.Member.MemberId).ToArray()));
+
+        var updates = changed.Select(p => new
+        {
+            id = p.Member.MemberId,
+            version = Guid.NewGuid(),
+            hash = p.Hash,
+            state = p.Member,
+            score = p.Member.Score,
+            listed = p.Member.Listed,
+            manager = p.Member.CareManager,
+            language = p.Member.PreferredLanguage,
+            consent = p.Member.Consent?.ToString(),
+            enrollment = p.Member.Enrollment?.ToString(),
+            holds = p.Member.Holds,
+            reviews = p.Member.ReviewReasons,
+            first_key = p.Member.FirstName?.ToUpperInvariant(),
+            last_key = p.Member.LastName?.ToUpperInvariant(),
+            phone_key = Canonical.Phone(p.Member.Phone)
+        }).ToArray();
+        await session.ExecuteAsync(Save, ct, ("records", JsonSerializer.Serialize(updates)),
+            ("versions", updates.Select(u => u.version).ToArray()));
+        return retired.Length + changed.Length;
+    }
+
+    private static async Task<RecordSet> LoadAsync(TenantSession session, CancellationToken ct)
+    {
+        var data = new RecordSet();
+        var facts = await session.QueryAsync("""
+            SELECT feed, body::text FROM evidence WHERE tenant = @tenant
+            """, r => (Feed: r.GetString(0), Json: r.GetString(1)), ct);
+        foreach (var fact in facts)
+        {
+            if (fact.Feed == HighlandExport.Members)
+                data.Members.Add(JsonSerializer.Deserialize<MemberFact>(fact.Json)!);
+            else
+                data.Claims.Add(JsonSerializer.Deserialize<ClaimFact>(fact.Json)!);
+        }
+        data.Outcomes.AddRange(await session.QueryAsync("""
+            SELECT source_id, occurred_at, disposition, phone FROM outcomes WHERE tenant = @tenant
+            """, r => new OutcomeFact(r.GetString(0), new(r.GetFieldValue<DateTimeOffset>(1),
+                Enum.Parse<Disposition>(r.GetString(2))), r.IsDBNull(3) ? null : r.GetString(3)), ct));
+        var choices = await session.QueryAsync("""
+            SELECT DISTINCT ON (left_id, right_id) left_id, right_id, linked FROM identity_decisions
+            WHERE tenant = @tenant ORDER BY left_id, right_id, sequence DESC
+            """, r => (Pair: new Pair(r.GetString(0), r.GetString(1)), Linked: r.GetBoolean(2)), ct);
+        foreach (var choice in choices)
+            data.Decisions[choice.Pair] = choice.Linked;
+        var splits = await session.QueryAsync("SELECT source_id, reference FROM separations WHERE tenant = @tenant",
+            r => (Alias: r.GetString(0), Reference: r.GetGuid(1)), ct);
+        foreach (var split in splits)
+            data.Separations[split.Alias] = split.Reference;
+        data.Confirmations.UnionWith(await session.QueryAsync(
+            "SELECT basis FROM safety_confirmations WHERE tenant = @tenant", r => r.GetString(0), ct));
+        var problems = await session.QueryAsync("""
+            SELECT DISTINCT feed, source_id FROM quarantine WHERE tenant = @tenant AND recovered_at IS NULL
+            """, r => (Feed: r.GetString(0), Alias: r.IsDBNull(1) ? null : r.GetString(1)), ct);
+        foreach (var problem in problems)
+        {
+            if (problem.Alias is not null) data.HeldAliases.Add(problem.Alias);
+            else if (problem.Feed is HighlandExport.Members or HighlandExport.Metadata) data.MemberFeedHold = true;
+            else data.ClaimsFeedHold = true;
+        }
+        return data;
+    }
+
+    private const string Save = """
+        WITH changes AS (
+            SELECT * FROM jsonb_to_recordset(@records::jsonb) AS x(
+                id text, version uuid, hash text, state jsonb, score smallint, listed boolean,
+                manager text, language text, consent text, enrollment text, holds text[], reviews text[],
+                first_key text, last_key text, phone_key text)
+        ), versions AS (
+            INSERT INTO member_versions (tenant, measure_year, member_id, version_id, body)
+            SELECT @tenant, @year, id, version, state FROM changes RETURNING version_id
+        )
+        INSERT INTO members (tenant, measure_year, member_id, version_id, fingerprint, score, listed,
+            base_manager, language, consent, enrollment, holds, reviews, first_key, last_key, phone_key)
+        SELECT @tenant, @year, id, version_id, hash, score, listed, manager, language, consent,
+            enrollment, holds, reviews, first_key, last_key, phone_key
+        FROM changes JOIN versions ON changes.version = versions.version_id
+        ON CONFLICT (tenant, measure_year, member_id) DO UPDATE SET
+            version_id = EXCLUDED.version_id, fingerprint = EXCLUDED.fingerprint,
+            score = EXCLUDED.score, listed = EXCLUDED.listed, base_manager = EXCLUDED.base_manager,
+            language = EXCLUDED.language, consent = EXCLUDED.consent, enrollment = EXCLUDED.enrollment,
+            holds = EXCLUDED.holds, reviews = EXCLUDED.reviews, first_key = EXCLUDED.first_key,
+            last_key = EXCLUDED.last_key, phone_key = EXCLUDED.phone_key;
+
+        INSERT INTO aliases (tenant, measure_year, source_id, member_id)
+        SELECT tenant, measure_year, jsonb_array_elements_text(body->'Aliases'), member_id
+        FROM member_versions WHERE tenant = @tenant AND measure_year = @year AND version_id = ANY(@versions);
+
+        INSERT INTO audit (tenant, actor, action, reference, result)
+        SELECT tenant, @actor, 'project', version_id,
+            CASE WHEN jsonb_array_length(body->'Aliases') > 1 THEN 'linked' ELSE 'single' END
+        FROM member_versions WHERE tenant = @tenant AND measure_year = @year AND version_id = ANY(@versions);
+
+        DELETE FROM reviews r USING members m
+        WHERE r.tenant = @tenant AND r.measure_year = @year AND r.tenant = m.tenant
+            AND r.measure_year = m.measure_year AND r.member_id = m.member_id
+            AND m.version_id = ANY(@versions) AND NOT (r.reason = ANY(m.holds || m.reviews));
+        INSERT INTO reviews (tenant, measure_year, member_id, reason, safety)
+        SELECT tenant, measure_year, member_id, code, code = ANY(holds) OR code = 'consent_review'
+        FROM members CROSS JOIN LATERAL unnest(holds || reviews) AS reason(code)
+        WHERE tenant = @tenant AND measure_year = @year AND version_id = ANY(@versions)
+        ON CONFLICT (tenant, measure_year, member_id, reason) DO NOTHING;
+        """;
+}
