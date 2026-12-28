@@ -227,6 +227,43 @@ public sealed partial class ServiceTests
     }
 
     [Fact]
+    public async Task Equal_time_assignment_conflicts_stay_listed_but_unassigned_until_covered_or_resolved()
+    {
+        await using var app = await pg.CreateAsync();
+        await app.AuthorizeAsync();
+        var alias = Original with { MemberId = "TEST-B", CareManager = "team-b" };
+        await SeedAsync(app, alias, Original);
+        var member = Assert.Single(await WorklistAsync(app.Client));
+        Assert.True(member.GetProperty("routing_conflict").GetBoolean());
+        Assert.True(member.GetProperty("unassigned").GetBoolean());
+        Assert.Equal(JsonValueKind.Null, member.GetProperty("care_manager").ValueKind);
+        Assert.Empty(await WorklistAsync(app.Client, "team-a"));
+        Assert.Empty(await WorklistAsync(app.Client, "team-b"));
+        var reviews = (await PostAsync(app.Client, "/admin/reviews", new { })).GetProperty("items");
+        Assert.Equal("base_routing_conflict", reviews[0].GetProperty("reason").GetString());
+        Assert.Equal(0, (await SeedAsync(app, Original, alias)).Changed);
+
+        var now = DateTimeOffset.UtcNow;
+        await PostAsync(app.Client, "/admin/coverage", new
+        {
+            member_id = alias.MemberId, care_manager = "cover", starts_at = now.AddHours(-1), ends_at = now.AddHours(1)
+        });
+        var covered = Assert.Single(await WorklistAsync(app.Client, "cover"));
+        Assert.False(covered.GetProperty("routing_conflict").GetBoolean());
+        Assert.False(covered.GetProperty("unassigned").GetBoolean());
+        await SeedAsync(app, alias with { EffectiveAt = At.AddDays(1), CareManager = "resolved" });
+        var resolved = await PostAsync(app.Client, "/members/lookup", new { member_id = Original.MemberId });
+        Assert.Equal("resolved", resolved.GetProperty("base_care_manager").GetString());
+        Assert.Equal("cover", resolved.GetProperty("care_manager").GetString());
+        Assert.Equal(0, (await PostAsync(app.Client, "/admin/reviews", new { })).GetProperty("items").GetArrayLength());
+
+        var second = Original with { MemberId = "TEST-C", BirthYear = 1971 };
+        await SeedAsync(app, second, second with { MemberId = "TEST-D", CareManager = "TEAM-A" });
+        var sameTeam = Assert.Single(await WorklistAsync(app.Client, "team-a"));
+        Assert.False(sameTeam.GetProperty("routing_conflict").GetBoolean());
+    }
+
+    [Fact]
     public async Task Effective_coverage_routes_only_that_member_and_refuses_alias_overlaps()
     {
         await using var app = await pg.CreateAsync();

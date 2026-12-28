@@ -75,6 +75,8 @@ public sealed class IdentityTests
         Assert.Equal(115, members.Sum(m => m.Aliases.Length));
         Assert.Equal(3, members.Count(m => m.Aliases.Length == 2));
         Assert.Equal(15, members.Count(m => m.Consent == Consent.Revoked));
+        Assert.Equal(1, members.Count(m => m.Aliases.Length == 2 && m.Consent == Consent.Revoked
+            && m.CareManager is null && m.ReviewReasons.Contains("base_routing_conflict")));
         Assert.Equal(2, members.Count(m => m.Consent != Consent.Revoked && m.Score == 0));
         Assert.Equal(4, members.Sum(m => m.Gaps.Evidence.Count(g => g.ClosedBy.Length > 0)));
         Assert.Equal(1, members.Count(m => m.Aliases.Length > 1 && m.Gaps.Evidence.Any(g => g.ClosedBy.Length > 0)));

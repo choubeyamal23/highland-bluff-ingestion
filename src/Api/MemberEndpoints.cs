@@ -112,7 +112,8 @@ public static class MemberEndpoints
         public string? LastName => row.State.LastName;
         public string? CareManager => row.Manager;
         public bool Unassigned => row.Manager is null;
-        public bool RoutingConflict => row.RoutingConflict;
+        public bool RoutingConflict => row.RoutingConflict
+            || Unassigned && row.State.ReviewReasons.Contains(MemberMerge.ManagerConflict);
         public string? PreferredLanguage => row.State.PreferredLanguage;
         public bool LanguageSupportRequired => row.State.LanguageSupport;
         public int Score => row.State.Score;

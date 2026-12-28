@@ -2,6 +2,7 @@ namespace Highland.Domain;
 
 public sealed class MemberMerge
 {
+    public const string ManagerConflict = "base_routing_conflict";
     private sealed record Event(MemberFact Fact, string Hash);
     private sealed record Signal<T>(T Value, DateTimeOffset At, string Hash) where T : struct;
     private sealed record ContactEvent(Contact Contact, string? Phone, string Hash);
@@ -45,6 +46,21 @@ public sealed class MemberMerge
             return value;
         }
         return default;
+    }
+
+    private string? BaseManager(ISet<string> reviews)
+    {
+        var latest = events.FirstOrDefault(e => e.Fact.CareManager is not null);
+        if (latest is null)
+            return null;
+        if (events.Any(e => e.Fact.EffectiveAt == latest.Fact.EffectiveAt && e.Fact.CareManager is { } manager
+            && !string.Equals(manager, latest.Fact.CareManager, StringComparison.OrdinalIgnoreCase)))
+        {
+            reviews.Add(ManagerConflict);
+            return null;
+        }
+        sources["care_manager"] = latest.Hash;
+        return latest.Fact.CareManager;
     }
 
     private T? Latest<T>(string name, Signal<T>[] signals, Func<T, int> severity) where T : struct
@@ -100,6 +116,7 @@ public sealed class MemberMerge
 
         var holds = new SortedSet<string>(externalHolds, StringComparer.Ordinal);
         var reviews = new SortedSet<string>(StringComparer.Ordinal);
+        var manager = BaseManager(reviews);
         if (possibleMatches.Length > 0) holds.Add("ambiguous_identity");
         if (gaps.ClaimConflict) holds.Add("claim_conflict");
         if (gaps.UnmappedGap) reviews.Add("unmapped_gap");
@@ -126,7 +143,7 @@ public sealed class MemberMerge
         }
         return new(aliases[0], aliases, FirstName, LastName,
             Sex, Field("birth_year", f => f.BirthYear), phone, Field("preferred_language", f => f.PreferredLanguage),
-            Field("care_manager", f => f.CareManager), Field("risk_tier", f => f.RiskTier), consent, enrollment,
+            manager, Field("risk_tier", f => f.RiskTier), consent, enrollment,
             last?.Contact, wrongNumber, gaps, [.. holds], [.. reviews], possibleMatches, basis, new(sources));
     }
 }
