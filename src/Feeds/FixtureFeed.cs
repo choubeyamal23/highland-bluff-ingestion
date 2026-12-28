@@ -46,7 +46,7 @@ public sealed class FixtureFeed(string directory)
                 if (pages is < 1 or > MaxPages || Number(root, "page") != page
                     || Number(root, "page_size") != PageSize || Number(root, "total_pages") != pages
                     || Date(root, "snapshot_date") != snapshot || Text(root, "next_page") != next
-                    || data.GetArrayLength() > PageSize || page < pages && data.GetArrayLength() != PageSize)
+                    || data.GetArrayLength() is 0 or > PageSize || page < pages && data.GetArrayLength() != PageSize)
                     throw new InvalidFeed("page_discontinuity");
                 ReadRows(data, page, feed, snapshot, facts, rejections);
             }

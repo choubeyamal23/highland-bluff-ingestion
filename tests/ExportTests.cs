@@ -25,6 +25,41 @@ public sealed class ExportTests
     }
 
     [Fact]
+    public async Task Broken_page_chains_stop_traversal_but_a_bad_row_only_rejects_that_row()
+    {
+        var temp = Directory.CreateTempSubdirectory("highland-feed-test");
+        try
+        {
+            foreach (var file in new[] { "metadata.json", "members_page_1.json", "members_page_2.json",
+                "members_page_3.json", "recent_claims.json" })
+                File.Copy(Path.Combine(AppContext.BaseDirectory, "fixtures", file), Path.Combine(temp.FullName, file));
+            var feed = new FixtureFeed(temp.FullName);
+            var path = Path.Combine(temp.FullName, "members_page_2.json");
+            var page = JsonNode.Parse(await File.ReadAllTextAsync(path))!;
+            page["data"]![4]!["outreach_consent"] = "unrecognized";
+            await File.WriteAllTextAsync(path, page.ToJsonString());
+            var partial = await feed.ReadAsync(default);
+            Assert.False(partial.Incomplete);
+            Assert.Equal(122, partial.Facts.Count);
+            var issue = Assert.Single(partial.Rejections);
+            Assert.True(issue.MemberId is not null && issue.Reason == "invalid_consent");
+
+            page["next_page"] = "/v1/members?page=2";
+            await File.WriteAllTextAsync(path, page.ToJsonString());
+            var broken = await feed.ReadAsync(default);
+            Assert.True(broken.Incomplete);
+            Assert.Equal(50, broken.Facts.Count);
+            Assert.Equal("page_discontinuity", Assert.Single(broken.Rejections).Reason);
+            await File.WriteAllTextAsync(path, "{");
+            Assert.Equal("invalid_json", Assert.Single((await feed.ReadAsync(default)).Rejections).Reason);
+        }
+        finally
+        {
+            temp.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
     public async Task Dictionary_requires_the_supported_version_pagination_and_fields()
     {
         var original = await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, "fixtures", "metadata.json"));

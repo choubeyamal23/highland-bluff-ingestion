@@ -42,9 +42,9 @@ public sealed class Ingestion(Database database, Projection projection)
         var incoming = incompleteMembers ? [] : rows;
         var added = await InsertFactsAsync(session, run, incoming, ct);
         if (page is null && issues.Length == 0)
-            await RecoverAsync(session, incoming, ct);
+            await RecoverAsync(session, batch.Date, incoming, ct);
         foreach (var issue in issues)
-            await QuarantineAsync(session, run, issue, ct);
+            await QuarantineAsync(session, run, date, issue, ct);
 
         var changed = await projection.RefreshAsync(session, ct);
         var report = new IngestReport(
@@ -78,24 +78,36 @@ public sealed class Ingestion(Database database, Projection projection)
             ("pages", rows.Select(e => e.Page).ToArray()), ("positions", rows.Select(e => e.Row).ToArray()),
             ("bodies", rows.Select(e => e.Body).ToArray()));
 
-    private static Task QuarantineAsync(TenantSession session, Guid run, Rejection issue, CancellationToken ct) =>
+    private static Task QuarantineAsync(TenantSession session, Guid run, DateOnly? date, Rejection issue, CancellationToken ct) =>
         session.ExecuteAsync("""
             INSERT INTO quarantine (tenant, feed, fingerprint, source_id, reason, page, position, payload, run_id)
             VALUES (@tenant, @feed, @hash, @source, @reason, @page, @pos, @payload, @run)
             ON CONFLICT (tenant, feed, fingerprint) DO UPDATE
             SET last_seen = now(), recovered_at = NULL, run_id = EXCLUDED.run_id
-            """, ct, ("run", run), ("feed", issue.Feed), ("hash", Canonical.Fingerprint(issue)),
+            """, ct, ("run", run), ("feed", issue.Feed), ("hash", Canonical.Fingerprint(new { date, issue })),
             ("source", issue.MemberId), ("reason", issue.Reason), ("page", issue.Page),
             ("pos", issue.Row), ("payload", issue.Payload));
 
-    private static Task RecoverAsync(TenantSession session, Evidence[] verified, CancellationToken ct) =>
+    private static Task RecoverAsync(TenantSession session, DateOnly date, Evidence[] verified, CancellationToken ct) =>
         session.ExecuteAsync("""
-            UPDATE quarantine q SET recovered_at = now()
-            WHERE tenant = @tenant AND recovered_at IS NULL AND
-                (position = 0 OR EXISTS (
-                    SELECT 1 FROM unnest(@feeds, @ids, @pages, @positions) AS ok(feed, id, page, pos)
-                    WHERE ok.feed = q.feed AND (ok.id = q.source_id OR
-                        (q.source_id IS NULL AND q.page = ok.page AND q.position = ok.pos))))
-            """, ct, ("feeds", verified.Select(e => e.Feed).ToArray()), ("ids", verified.Select(e => e.MemberId).ToArray()),
-            ("pages", verified.Select(e => e.Page).ToArray()), ("positions", verified.Select(e => e.Row).ToArray()));
+            WITH corrected AS (
+                SELECT feed, id, page, pos,
+                    (body::jsonb->>'Consent' IS NOT NULL AND body::jsonb->>'Enrollment' IS NOT NULL) AS explicit_safety
+                FROM unnest(@feeds, @ids, @pages, @positions, @bodies) AS ok(feed, id, page, pos, body)
+            )
+            UPDATE quarantine q SET recovered_at = now() FROM ingest_runs failed
+            WHERE q.tenant = @tenant AND q.recovered_at IS NULL
+                AND failed.tenant = q.tenant AND failed.run_id = q.run_id
+                AND @date >= coalesce(failed.snapshot_date,
+                    (SELECT max(snapshot_date) FROM ingest_runs WHERE tenant = @tenant))
+                AND CASE WHEN q.position = 0 THEN
+                    q.feed = 'claims' OR (SELECT bool_and(explicit_safety) FROM corrected WHERE feed = 'members')
+                ELSE EXISTS (
+                    SELECT 1 FROM corrected ok WHERE ok.feed = q.feed
+                        AND (ok.feed <> 'members' OR ok.explicit_safety)
+                        AND (ok.id = q.source_id OR (q.source_id IS NULL AND q.page = ok.page AND q.position = ok.pos)))
+                END
+            """, ct, ("date", date), ("feeds", verified.Select(e => e.Feed).ToArray()),
+            ("ids", verified.Select(e => e.MemberId).ToArray()), ("pages", verified.Select(e => e.Page).ToArray()),
+            ("positions", verified.Select(e => e.Row).ToArray()), ("bodies", verified.Select(e => e.Body).ToArray()));
 }

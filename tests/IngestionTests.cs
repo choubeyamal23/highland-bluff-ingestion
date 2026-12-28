@@ -70,6 +70,66 @@ public sealed partial class ServiceTests
     }
 
     [Fact]
+    public async Task An_old_full_snapshot_or_a_newer_null_does_not_release_a_newer_safety_rejection()
+    {
+        await using var app = await pg.CreateAsync();
+        await app.AuthorizeAsync();
+        var ingestion = app.Services.GetRequiredService<Ingestion>();
+        var actor = new Caller(Access.Tenant, "practice");
+        var original = MergeTests.Original;
+        var before = SnapshotOf(original);
+        var date = original.Snapshot.AddDays(1);
+        await ingestion.ImportAsync(actor, before, null, default);
+        var rejected = new Snapshot(date, 1, [],
+            [new(HighlandExport.Members, 1, 1, original.MemberId, "invalid_consent", [1])]);
+        await ingestion.ImportAsync(actor, rejected, null, default);
+        Assert.Empty(await WorklistAsync(app.Client));
+        await ingestion.ImportAsync(actor, before, null, default);
+        var lookup = new { member_id = original.MemberId };
+        var check = await PostAsync(app.Client, "/precontact", lookup);
+        Assert.False(check.GetProperty("allowed").GetBoolean());
+        Assert.Equal("safety_hold", check.GetProperty("reason").GetString());
+
+        var corrected = original with { Snapshot = date, EffectiveAt = original.EffectiveAt.AddDays(1) };
+        var incomplete = SnapshotOf(corrected with { Consent = null }) with { Date = date };
+        await ingestion.ImportAsync(actor, incomplete, null, default);
+        Assert.Empty(await WorklistAsync(app.Client));
+        await ingestion.ImportAsync(actor, SnapshotOf(corrected) with { Date = date }, null, default);
+        Assert.Single(await WorklistAsync(app.Client));
+        Assert.True((await PostAsync(app.Client, "/precontact", lookup)).GetProperty("allowed").GetBoolean());
+    }
+
+    [Fact]
+    public async Task Concurrent_imports_reject_busy_writers_without_duplicate_facts_or_cross_tenant_blocking()
+    {
+        await using var app = await pg.CreateAsync();
+        await app.AuthorizeAsync();
+        using var other = await app.SecondTenantAsync();
+        var db = app.Services.GetRequiredService<Database>();
+        await using (var session = await db.OpenAsync(new(Access.Tenant, "practice"), default))
+        await using (var transaction = await session.BeginAsync(default))
+        {
+            await session.LockAsync(true, default);
+            using var busy = await app.Client.PostAsJsonAsync("/ingest", new { });
+            Assert.Equal(HttpStatusCode.Conflict, busy.StatusCode);
+            var blocked = await busy.Content.ReadFromJsonAsync<JsonElement>();
+            Assert.Equal("ingest_busy", blocked.GetProperty("error").GetString());
+            var independent = await PostAsync(other, "/ingest", new { });
+            Assert.Equal(112, independent.GetProperty("changed").GetInt32());
+        }
+        var calls = await Task.WhenAll(Enumerable.Range(0, 6).Select(async _ =>
+        {
+            using var response = await app.Client.PostAsJsonAsync("/ingest", new { });
+            Assert.True(response.StatusCode is HttpStatusCode.OK or HttpStatusCode.Conflict);
+            return await response.Content.ReadFromJsonAsync<JsonElement>();
+        }));
+        Assert.Equal(115, calls.Sum(r => r.GetProperty("new_member_facts").GetInt32()));
+        Assert.Equal(8, calls.Sum(r => r.GetProperty("new_claim_facts").GetInt32()));
+        Assert.Equal(112, calls.Sum(r => r.GetProperty("changed").GetInt32()));
+        Assert.Equal(95, (await WorklistAsync(app.Client)).Count);
+    }
+
+    [Fact]
     public async Task Quarantine_is_scoped_replayable_and_an_incomplete_chain_does_not_destroy_known_good_records()
     {
         await using var app = await pg.CreateAsync();
