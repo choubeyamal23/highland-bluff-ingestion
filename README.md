@@ -9,7 +9,7 @@ ASP.NET Core 10 and PostgreSQL. One seeded Highland Bluff Health Partners ACO te
 
 ## Corvana change note
 
-Both versions use one normalized Corvana ID. Four overlaps update existing records; one is new. Missing members and null fields preserve history. Compare v2 source time with v1 snapshot midnight UTC; restrictive ties win, then stable content order. Either opt-out or death always blocks outreach. Contact events use their own UTC clock. Explicit closures count; qualifying claims win same-day ties by service date, and later opens can reopen. Atomic upserts keep reads, outcomes and coverage available. Disable v1 member reads after retirement. On a safety leak, lookup 5xx or unexpected empty list near 06:00 Pacific, pause imports, retain committed state and alert Colleen and platform on-call; include Mateo for consent.
+Atomic upserts by normalized Corvana ID updated four records and added one. Compare v2 source time with v1 snapshot midnight UTC per field; restrictive ties win, then stable content order. Contact events use their own UTC clock. Explicit closures count; qualifying claims win same-day service-date ties. Later opens can reopen. We disabled v1 member reads, retained metadata and claims, and deferred deletion because v2 is partial. To prevent unauthorized outreach, either version's opt-out or death blocks contact. Quarantine invalid consent. Keep PHI out of logs and URLs. For safety leaks, lookup 5xx or unexpected empty lists near 06:00 Pacific, pause imports, preserve outcomes and opt-outs, and alert Colleen and platform on-call; involve Mateo for consent.
 
 ## Reviewer quick start
 
