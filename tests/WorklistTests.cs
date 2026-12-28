@@ -100,6 +100,34 @@ public sealed partial class ServiceTests
     }
 
     [Fact]
+    public async Task Effective_coverage_routes_only_that_member_and_refuses_alias_overlaps()
+    {
+        await using var app = await pg.CreateAsync();
+        await app.AuthorizeAsync();
+        await SeedAsync(app, Original, Original with { MemberId = "TEST-B" },
+            Original with { MemberId = "TEST-C", BirthYear = 1979 });
+        var now = DateTimeOffset.UtcNow;
+        var expired = new
+        {
+            member_id = "TEST-A", care_manager = "backup", starts_at = now.AddDays(-5), ends_at = now.AddDays(-1)
+        };
+        await PostAsync(app.Client, "/admin/coverage", expired);
+        Assert.Equal(2, (await WorklistAsync(app.Client, "team-a")).Count);
+        var active = expired with { member_id = "TEST-B", starts_at = expired.ends_at, ends_at = now.AddDays(1) };
+        await PostAsync(app.Client, "/admin/coverage", active);
+        Assert.Equal("TEST-A", Id(Assert.Single(await WorklistAsync(app.Client, "backup"))));
+        Assert.Equal("TEST-C", Id(Assert.Single(await WorklistAsync(app.Client, "team-a"))));
+        var member = await PostAsync(app.Client, "/members/lookup", new { member_id = "TEST-A" });
+        Assert.Equal("backup", member.GetProperty("care_manager").GetString());
+        Assert.Equal("team-a", member.GetProperty("base_care_manager").GetString());
+        using var collision = await app.Client.PostAsJsonAsync("/admin/coverage", active with { member_id = "TEST-A" });
+        Assert.Equal(HttpStatusCode.Conflict, collision.StatusCode);
+        using var other = await app.SecondTenantAsync();
+        using var hidden = await other.PostAsJsonAsync("/admin/coverage", active);
+        Assert.Equal(HttpStatusCode.NotFound, hidden.StatusCode);
+    }
+
+    [Fact]
     public async Task Lookup_and_precontact_use_fresh_scoped_state_even_for_an_older_list()
     {
         await using var app = await pg.CreateAsync();

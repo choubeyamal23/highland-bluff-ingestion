@@ -77,6 +77,7 @@ public static class ApiHost
         app.MapGet("/session", (HttpContext context) => context.Caller());
         app.MapMembers();
         app.MapOutcomes();
+        app.MapCoverage();
         app.MapPost("/ingest", async (IngestRequest? request, HttpContext context, FixtureFeed feed,
             Ingestion ingestion, CancellationToken ct) =>
         {
