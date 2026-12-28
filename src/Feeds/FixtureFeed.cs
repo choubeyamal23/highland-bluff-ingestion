@@ -5,14 +5,27 @@ using static Highland.Feeds.HighlandExport;
 
 namespace Highland.Feeds;
 
-public sealed record Evidence(string Feed, int Page, int Row, string MemberId, string Hash, string Body);
+public enum ExportMode { V1, V2, Both }
+
+public sealed record Cutover(bool V1Enabled)
+{
+    public ExportMode Default => V1Enabled ? ExportMode.Both : ExportMode.V2;
+}
+
+public sealed record Evidence(string Feed, int Page, int Row, string MemberId, string Hash, string Body,
+    int SchemaVersion = 1);
 public sealed record Rejection(string Feed, int Page, int Row, string? MemberId, string Reason, byte[] Payload);
 public sealed record Snapshot(DateOnly Date, int Pages, List<Evidence> Facts, List<Rejection> Rejections,
-    string? BundleDigest = null)
+    string? BundleDigest = null, ExportMode Mode = ExportMode.V1)
 {
     public bool Incomplete => Rejections.Any(r => r.Row == 0);
-    // Only the byte-exact public export is eligible for unauthenticated sandbox provisioning.
-    public bool PublicFixture => BundleDigest == "2F2C4D97E0548D2A63BB471975B0AF53B7B87FBB5123E3DFBEA258E63987A3A4";
+    public bool PublicFixture => !Incomplete && BundleDigest == (Mode switch
+    {
+        ExportMode.V1 => "2F2C4D97E0548D2A63BB471975B0AF53B7B87FBB5123E3DFBEA258E63987A3A4",
+        ExportMode.V2 => "82E6BAB9CC58A0FBAC44026D547CEFB7F1C43248E936EFCBDE69A837E263FF5B",
+        ExportMode.Both => "51F6F44D98069531C047E8E6503434EED4EA8AD8B83E9BA1C3130C124F53E278",
+        _ => throw new InvalidFeed("unsupported_export")
+    });
 }
 
 public interface IExportTransport
@@ -28,6 +41,7 @@ internal sealed class FileExportTransport(string directory) : IExportTransport
         {
             Metadata => "metadata.json",
             Members when page > 0 => $"members_page_{page}.json",
+            MembersV2 when page == 1 => "members_v2_overlap.json",
             Claims => "recent_claims.json",
             _ => throw new InvalidFeed("unknown_resource")
         };
@@ -41,67 +55,78 @@ public sealed class FixtureFeed(IExportTransport transport)
 
     private const int MaxPages = 10_000;
 
-    public async Task<Snapshot> ReadAsync(CancellationToken ct)
+    public async Task<Snapshot> ReadAsync(CancellationToken ct, ExportMode mode = ExportMode.V1)
     {
         List<Evidence> facts = [];
         List<Rejection> rejections = [];
         var pages = 1;
         DateOnly snapshot = default;
-        var feed = Metadata;
-        var page = 0;
-        byte[] bytes = [];
         using var digest = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-        async Task<byte[]> ReadResourceAsync()
-        {
-            var content = await transport.ReadAsync(feed, page, ct);
-            digest.AppendData(content);
-            return content;
-        }
-        try
-        {
-            bytes = await ReadResourceAsync();
-            using var dictionary = Parse(bytes);
-            CheckDictionary(dictionary.RootElement);
-            feed = Members;
-            for (page = 1; page <= pages; page++)
-            {
-                bytes = [];
-                bytes = await ReadResourceAsync();
-                using var document = Parse(bytes);
-                var root = document.RootElement;
-                var data = Data(root);
-                if (page == 1)
-                {
-                    snapshot = Date(root, "snapshot_date");
-                    pages = Number(root, "total_pages") ?? 0;
-                }
-                var next = page < pages ? $"/v1/members?page={page + 1}" : null;
-                if (pages is < 1 or > MaxPages || Number(root, "page") != page
-                    || Number(root, "page_size") != PageSize || Number(root, "total_pages") != pages
-                    || Date(root, "snapshot_date") != snapshot || Text(root, "next_page") != next
-                    || data.GetArrayLength() is 0 or > PageSize || page < pages && data.GetArrayLength() != PageSize)
-                    throw new InvalidFeed("page_discontinuity");
-                ReadRows(data, page, feed, snapshot, facts, rejections);
-            }
-            feed = Claims;
-            page = 1;
-            bytes = [];
-            bytes = await ReadResourceAsync();
-            using var claims = Parse(bytes);
-            ReadRows(Data(claims.RootElement), page, feed, snapshot, facts, rejections);
-        }
-        catch (Exception ex) when (ex is InvalidFeed or IOException or UnauthorizedAccessException or JsonException)
-        {
-            var reason = ex switch
-            {
-                InvalidFeed issue => issue.Message,
-                JsonException => "invalid_json",
-                _ => "feed_unavailable"
-            };
-            rejections.Add(new(feed, page, 0, null, reason, bytes));
-        }
+        if (mode != ExportMode.V2)
+            await ReadChainAsync(Metadata);
+        if (mode != ExportMode.V1)
+            await ReadChainAsync(MembersV2);
+        if (!rejections.Any(r => r.Row == 0))
+            await ReadChainAsync(Claims);
         var bundle = transport is FileExportTransport ? Convert.ToHexString(digest.GetHashAndReset()) : null;
-        return new(snapshot, pages, facts, rejections, bundle);
+        return new(snapshot, pages, facts, rejections, bundle, mode);
+
+        async Task ReadChainAsync(string feed)
+        {
+            var page = feed == Metadata ? 0 : 1;
+            var total = 1;
+            byte[] bytes = [];
+            try
+            {
+                for (; page <= total; page++)
+                {
+                    bytes = [];
+                    bytes = await transport.ReadAsync(feed, page, ct);
+                    digest.AppendData(bytes);
+                    using var document = Parse(bytes);
+                    var root = document.RootElement;
+                    if (feed == Metadata)
+                    {
+                        CheckDictionary(root);
+                        feed = Members;
+                        continue;
+                    }
+                    var data = Data(root);
+                    if (feed != Claims)
+                    {
+                        var v2 = feed == MembersV2;
+                        if (page == 1)
+                        {
+                            total = Number(root, "total_pages") ?? 0;
+                            if (!v2)
+                                snapshot = Date(root, "snapshot_date");
+                            if (!v2 || mode == ExportMode.V2)
+                                pages = total;
+                        }
+                        var next = page < total ? $"/{(v2 ? "v2" : "v1")}/members?page={page + 1}" : null;
+                        var size = Number(root, "page_size") ?? (v2 ? PageSize : 0);
+                        if (v2 && Number(root, "schema_version") != 2)
+                            throw new InvalidFeed("unsupported_schema_version");
+                        if (total is < 1 or > MaxPages || Number(root, "page") != page || size != PageSize
+                            || Number(root, "total_pages") != total || !v2 && Date(root, "snapshot_date") != snapshot
+                            || Text(root, "next_page") != next || data.GetArrayLength() is 0 or > PageSize
+                            || page < total && data.GetArrayLength() != PageSize)
+                            throw new InvalidFeed("page_discontinuity");
+                    }
+                    ReadRows(data, page, feed, snapshot, facts, rejections);
+                }
+            }
+            catch (Exception ex) when (ex is InvalidFeed or IOException or UnauthorizedAccessException or JsonException)
+            {
+                var reason = ex switch
+                {
+                    InvalidFeed issue => issue.Message,
+                    JsonException => "invalid_json",
+                    _ => "feed_unavailable"
+                };
+                rejections.Add(new(feed, page, 0, null, reason, bytes));
+            }
+        }
     }
 
     private static JsonDocument Parse(byte[] bytes) =>
@@ -118,15 +143,23 @@ public sealed class FixtureFeed(IExportTransport transport)
         foreach (var row in data.EnumerateArray())
         {
             position++;
+            var id = MemberId(row, feed == MembersV2 ? "member_id" : "mbr_id");
             try
             {
-                object fact = feed == Members ? Member(row, snapshot) : Claim(row);
-                facts.Add(new(feed, page, position, MemberId(row)!, Canonical.Fingerprint(fact),
-                    JsonSerializer.Serialize(fact)));
+                object fact = feed switch
+                {
+                    Members => Member(row, snapshot),
+                    MembersV2 => CorvanaV2.Member(row),
+                    Claims => Claim(row),
+                    _ => throw new InvalidFeed("unknown_resource")
+                };
+                // Transport version is provenance, not a new identity or idempotency namespace.
+                facts.Add(new(feed == MembersV2 ? Members : feed, page, position, id!, Canonical.Fingerprint(fact),
+                    JsonSerializer.Serialize(fact), feed == MembersV2 ? 2 : 1));
             }
             catch (InvalidFeed failure)
             {
-                rejections.Add(new(feed, page, position, MemberId(row), failure.Message,
+                rejections.Add(new(feed, page, position, id, failure.Message,
                     JsonSerializer.SerializeToUtf8Bytes(row)));
             }
         }

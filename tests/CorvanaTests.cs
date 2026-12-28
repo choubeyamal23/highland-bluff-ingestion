@@ -6,6 +6,50 @@ namespace Highland.Tests;
 
 public sealed class CorvanaTests
 {
+    [Theory]
+    [InlineData(ExportMode.V1, 115, 0)]
+    [InlineData(ExportMode.V2, 0, 5)]
+    [InlineData(ExportMode.Both, 115, 5)]
+    public async Task Each_file_selection_is_pinned_and_reads_shared_claims_once(ExportMode mode, int v1, int v2)
+    {
+        var feed = new FixtureFeed(Path.Combine(AppContext.BaseDirectory, "fixtures"));
+        var batch = await feed.ReadAsync(default, mode);
+        Assert.True(batch.PublicFixture);
+        Assert.True(batch.Rejections.Count == 0);
+        Assert.Equal(v1, batch.Facts.Count(e => e.Feed == HighlandExport.Members && e.SchemaVersion == 1));
+        Assert.Equal(v2, batch.Facts.Count(e => e.Feed == HighlandExport.Members && e.SchemaVersion == 2));
+        Assert.Equal(8, batch.Facts.Count(e => e.Feed == HighlandExport.Claims));
+        Assert.False((batch with { Mode = mode == ExportMode.V1 ? ExportMode.V2 : ExportMode.V1 }).PublicFixture);
+    }
+
+    [Fact]
+    public async Task V2_envelope_drift_fails_closed_and_never_follows_untrusted_continuations()
+    {
+        var temp = Directory.CreateTempSubdirectory("corvana-v2-envelope");
+        try
+        {
+            var feed = new FixtureFeed(temp.FullName);
+            foreach (var envelope in new[]
+            {
+                new { schema_version = 3, page = 1, total_pages = 1, next_page = "", data = await RowsAsync() },
+                new { schema_version = 2, page = 1, total_pages = 1, next_page = "unexpected", data = await RowsAsync() }
+            })
+            {
+                await File.WriteAllBytesAsync(Path.Combine(temp.FullName, "members_v2_overlap.json"),
+                    JsonSerializer.SerializeToUtf8Bytes(envelope));
+                var broken = await feed.ReadAsync(default, ExportMode.V2);
+                Assert.True(broken.Incomplete);
+                Assert.False(broken.PublicFixture);
+                Assert.True(broken.Facts.Count == 0);
+                Assert.Equal(HighlandExport.MembersV2, Assert.Single(broken.Rejections).Feed);
+            }
+        }
+        finally
+        {
+            temp.Delete(recursive: true);
+        }
+    }
+
     internal static async Task<JsonElement[]> RowsAsync()
     {
         var path = Path.Combine(AppContext.BaseDirectory, "fixtures", "members_v2_overlap.json");

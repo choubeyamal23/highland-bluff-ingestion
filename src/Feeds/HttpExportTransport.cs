@@ -25,6 +25,7 @@ public sealed class HttpExportTransport : IExportTransport
         {
             HighlandExport.Metadata => "/v1/metadata",
             HighlandExport.Members when page > 0 => $"/v1/members?page={page}",
+            HighlandExport.MembersV2 when page > 0 => $"/v2/members?page={page}",
             HighlandExport.Claims => "/v1/claims/recent",
             _ => throw new InvalidFeed("unknown_resource")
         };
