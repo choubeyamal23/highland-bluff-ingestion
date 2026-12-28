@@ -60,7 +60,7 @@ public sealed partial class ServiceTests
             }
 
             // No name, phone or birth year: only the canonical source key can join these events.
-            var first = Enumerable.Range(1, 50).Select(n => new { mbr_id = $"KEY-{n:D3}", open_gaps = new[] { "CBP" } }).ToArray();
+            var first = Enumerable.Range(1, 50).Select(n => new { mbr_id = $"KEY-{n:D3}", outreach_consent = "unknown", open_gaps = new[] { "CBP" } }).ToArray();
             const string date = "2026-02-01";
             await Write("members_page_1.json", new { snapshot_date = date, page = 1, page_size = 50, total_pages = 1, data = first });
             await Write("recent_claims.json", new { data = Array.Empty<object>() });
@@ -72,7 +72,7 @@ public sealed partial class ServiceTests
             {
                 snapshot_date = date, page = 1, page_size = 50, total_pages = 2, next_page = "/v1/members?page=2", data = first
             });
-            var change = new { mbr_id = " kEy-001  ", preferred_language = "vi", open_gaps = new[] { "GSD" } };
+            var change = new { mbr_id = " kEy-001  ", outreach_consent = "unknown", preferred_language = "vi", open_gaps = new[] { "GSD" } };
             Task SecondPage(params object[] data) =>
                 Write("members_page_2.json", new { snapshot_date = date, page = 2, page_size = 50, total_pages = 2, data });
             await SecondPage(change);
@@ -90,7 +90,8 @@ public sealed partial class ServiceTests
             Assert.Equal(["GSD"], member.GetProperty("open_gaps").EnumerateArray().Select(g => g.GetString()));
             Assert.Equal(["CBP"], member.GetProperty("closed_gaps").EnumerateArray().Select(g => g.GetString()));
 
-            await SecondPage(change, new { mbr_id = "KEY-051" }, new { mbr_id = " key-052 " });
+            await SecondPage(change, new { mbr_id = "KEY-051", outreach_consent = "unknown" },
+                new { mbr_id = " key-052 ", outreach_consent = "unknown" });
             var mixed = await Import();
             Assert.Equal(2, mixed.NewMemberFacts);
             Assert.Equal(2, mixed.Changed);

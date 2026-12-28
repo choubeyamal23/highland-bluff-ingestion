@@ -36,6 +36,8 @@ public sealed partial class ServiceTests
             await Task.Delay(20, timeout.Token);
         var pending = await app.Client.GetFromJsonAsync<JsonElement>("/admin/status", timeout.Token);
         Assert.Equal("running", pending.GetProperty("runs")[0].GetProperty("status").GetString());
+        var lookup = new { member_id = Original.MemberId };
+        Assert.Equal("feed_unverified", (await PostAsync(app.Client, "/precontact", lookup)).GetProperty("reason").GetString());
         Assert.Equal(HttpStatusCode.OK, (await app.Client.GetAsync("/metrics", timeout.Token)).StatusCode);
         await transaction.CommitAsync();
 
@@ -46,9 +48,13 @@ public sealed partial class ServiceTests
         Assert.Equal("failed", status.GetProperty("runs")[0].GetProperty("status").GetString());
         Assert.Equal("projection_failed", status.GetProperty("last_error").GetProperty("code").GetString());
         Assert.Equal(before, await BusinessDigestAsync(app));
+        Assert.False((await PostAsync(app.Client, "/precontact", lookup)).GetProperty("allowed").GetBoolean());
         trigger.CommandText = "DROP TRIGGER reject_projection ON member_versions";
         await trigger.ExecuteNonQueryAsync();
+        await SeedAsync(app, Original);
+        Assert.False((await PostAsync(app.Client, "/precontact", lookup)).GetProperty("allowed").GetBoolean());
         Assert.Equal("completed", (await PostAsync(app.Client, "/ingest", new { })).GetProperty("status").GetString());
+        Assert.True((await PostAsync(app.Client, "/precontact", lookup)).GetProperty("allowed").GetBoolean());
     }
 
     [Fact]

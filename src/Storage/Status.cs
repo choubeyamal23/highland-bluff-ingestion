@@ -8,7 +8,7 @@ public static class Status
             WITH history AS (
                 SELECT run_id, requested_page, snapshot_date, status, started_at, finished_at,
                     member_rows, claim_rows, new_members AS new_member_facts, new_claims AS new_claim_facts,
-                    duplicates, rejected, changed, error_code, measure_year, export_mode AS version,
+                    duplicates, rejected, changed, error_code, projection_recovered_at, measure_year, export_mode AS version,
                     member_rows - v2_rows AS v1_rows, v2_rows, new_members - new_v2 AS new_v1_facts, new_v2 AS new_v2_facts
                 FROM ingest_runs WHERE tenant = @tenant ORDER BY started_at DESC LIMIT 20
             ), totals AS (

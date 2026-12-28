@@ -19,7 +19,9 @@ public static class MemberQueries
     // A failed v2 page has no trustworthy member scope. Preserve the last list for review,
     // but check the feed gate in the same database snapshot as each contact decision.
     private const string Unverified = """
-        EXISTS (SELECT FROM quarantine q JOIN ingest_runs i USING (tenant, run_id)
+        EXISTS (SELECT FROM ingest_runs r WHERE r.tenant = @tenant AND r.projection_recovered_at IS NULL
+            AND (r.status = 'running' OR r.error_code IN ('interrupted','projection_failed')))
+        OR EXISTS (SELECT FROM quarantine q JOIN ingest_runs i USING (tenant, run_id)
             WHERE q.tenant = @tenant AND q.recovered_at IS NULL AND q.source_id IS NULL
                 AND i.export_mode <> 'v1' AND q.feed <> 'claims'
                 AND NOT (i.export_mode = 'v2' AND q.feed = 'metadata'))

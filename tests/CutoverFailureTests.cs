@@ -133,6 +133,9 @@ public sealed partial class ServiceTests
         var blocked = await PostAsync(app.Client, "/precontact", lookup);
         Assert.Equal("feed_unverified", blocked.GetProperty("reason").GetString());
         Assert.Equal(JsonValueKind.Null, blocked.GetProperty("phone").ValueKind);
+        source.SetRows((await CorvanaTests.RowsAsync())[0]);
+        await PostAsync(app.Client, "/ingest", new { });
+        Assert.False((await PostAsync(app.Client, "/precontact", lookup)).GetProperty("allowed").GetBoolean());
         source.V2 = null;
         var report = await PostAsync(app.Client, "/ingest", new { });
         Assert.Equal(0, report.GetProperty("changed").GetInt32());
@@ -140,6 +143,52 @@ public sealed partial class ServiceTests
         Assert.Contains(HighlandExport.Metadata, source.Reads);
         Assert.Contains(HighlandExport.Claims, source.Reads);
         Assert.True((await PostAsync(app.Client, "/precontact", lookup)).GetProperty("allowed").GetBoolean());
+    }
+
+    [Fact]
+    public async Task Cutover_v1_missing_or_null_consent_cannot_reuse_a_prior_grant()
+    {
+        var source = new CutoverSource();
+        await using var app = await pg.CreateAsync(operatorSource: source);
+        await app.AuthorizeAsync();
+        var a = MergeTests.Original;
+        var b = a with { MemberId = "TEST-B", BirthYear = 1973 };
+        await SeedAsync(app, a, b);
+        source.V1 = JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            snapshot_date = "2026-01-12", page = 1, total_pages = 1, page_size = 50,
+            data = new object[] { new { mbr_id = a.MemberId }, new { mbr_id = b.MemberId, outreach_consent = (string?)null } }
+        });
+        using var response = await app.Client.PostAsJsonAsync("/ingest", new { version = "v1" });
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, response.StatusCode);
+        Assert.Equal(2, (await response.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("rejected").GetInt32());
+        foreach (var id in new[] { a.MemberId, b.MemberId })
+            Assert.False((await PostAsync(app.Client, "/precontact", new { member_id = id })).GetProperty("allowed").GetBoolean());
+    }
+
+    [Fact]
+    public async Task Cutover_replaying_a_corrected_older_v2_rejection_does_not_reopen_the_hold()
+    {
+        var source = new CutoverSource();
+        await using var app = await pg.CreateAsync(operatorSource: source);
+        await app.AuthorizeAsync();
+        await SeedAsync(app, MergeTests.Original);
+        var lookup = new { member_id = MergeTests.Original.MemberId };
+        var bad = new { lookup.member_id, source_updated_at = "2026-01-11T10:00:00Z", status = "ACTIVE" };
+        var v2 = new { version = "v2" };
+        source.SetRows(bad);
+        using var failure = await app.Client.PostAsJsonAsync("/ingest", v2);
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, failure.StatusCode);
+        Assert.False((await PostAsync(app.Client, "/precontact", lookup)).GetProperty("allowed").GetBoolean());
+        source.SetRows(new { lookup.member_id, source_updated_at = "2026-01-12T10:00:00Z",
+            status = "ACTIVE", consent = new { outreach = "GRANTED" } });
+        await PostAsync(app.Client, "/ingest", v2);
+        var verified = await BusinessDigestAsync(app);
+        source.SetRows(bad);
+        using var replay = await app.Client.PostAsJsonAsync("/ingest", v2);
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, replay.StatusCode);
+        Assert.True((await PostAsync(app.Client, "/precontact", lookup)).GetProperty("allowed").GetBoolean());
+        Assert.Equal(verified, await BusinessDigestAsync(app));
     }
 
     [Fact]

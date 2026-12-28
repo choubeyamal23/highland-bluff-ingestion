@@ -173,7 +173,7 @@ public sealed partial class ServiceTests
         var importer = app.Services.GetRequiredService<Ingestion>();
         var broken = await RawPagesAsync(new
         {
-            mbr_id = "test-a", phone = "(202) 555-0100", last_contact_at = "2026-01-11T00:00:00Z",
+            mbr_id = "test-a", outreach_consent = "granted", phone = "(202) 555-0100", last_contact_at = "2026-01-11T00:00:00Z",
             last_contact_outcome = "wrong_number", open_gaps = 7
         }, "2026-01-10");
         Assert.Equal("invalid_gaps", Assert.Single(broken.Rejections).Reason);

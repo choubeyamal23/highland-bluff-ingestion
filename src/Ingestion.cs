@@ -32,6 +32,12 @@ public sealed class Ingestion(Database database, Projection projection, SafetyEv
             return new("rejected", "demo_fixtures_unavailable");
         if (page is <= 0 || page.HasValue && batch.Mode != ExportMode.V1 || !batch.Incomplete && page > batch.Pages)
             return new("rejected", "invalid_page");
+        var digest = Canonical.Fingerprint(new
+        {
+            batch.Mode, batch.Date, page,
+            Events = batch.Facts.Select(f => (f.Feed + ":" + f.SchemaVersion + ":" + f.Hash)).Order(StringComparer.Ordinal),
+            Issues = batch.Rejections.Select(Canonical.Fingerprint).Order(StringComparer.Ordinal)
+        });
         if (!await session.TryLockImportAsync(ct))
             return new("rejected", "ingest_busy");
         var run = Guid.NewGuid();
@@ -48,9 +54,10 @@ public sealed class Ingestion(Database database, Projection projection, SafetyEv
             await session.ExecuteAsync("""
                 UPDATE ingest_runs SET status = 'failed', error_code = 'interrupted', finished_at = clock_timestamp()
                 WHERE tenant = @tenant AND status = 'running';
-                INSERT INTO ingest_runs (tenant, run_id, measure_year, snapshot_date, requested_page, status, export_mode)
-                VALUES (@tenant, @run, @year, @date, @page, 'running', @mode)
-                """, ct, ("run", run), ("date", date), ("page", page), ("mode", batch.Mode.ToString().ToLowerInvariant()));
+                INSERT INTO ingest_runs (tenant, run_id, measure_year, snapshot_date, requested_page, status, export_mode, replay_digest)
+                VALUES (@tenant, @run, @year, @date, @page, 'running', @mode, @digest)
+                """, ct, ("run", run), ("date", date), ("page", page),
+                ("mode", batch.Mode.ToString().ToLowerInvariant()), ("digest", digest));
             return await ApplyAsync(session, run, batch, page, date, ct);
         }
         catch (Exception ex) when (ex is NpgsqlException or TimeoutException or InvalidOperationException
@@ -110,7 +117,11 @@ public sealed class Ingestion(Database database, Projection projection, SafetyEv
             UPDATE ingest_runs SET status = @status, finished_at = clock_timestamp(), error_code = @error,
                 member_rows = @members, claim_rows = @claims, new_members = @new_members, new_claims = @new_claims,
                 duplicates = @duplicates, rejected = @rejected, changed = @changed, v2_rows = @v2, new_v2 = @new_v2
-            WHERE tenant = @tenant AND run_id = @run
+            WHERE tenant = @tenant AND run_id = @run;
+            UPDATE ingest_runs SET projection_recovered_at = clock_timestamp()
+            WHERE tenant = @tenant AND status = 'failed' AND error_code IN ('projection_failed','interrupted')
+                AND projection_recovered_at IS NULL AND @status = 'completed'
+                AND replay_digest = (SELECT replay_digest FROM ingest_runs WHERE tenant = @tenant AND run_id = @run)
             """, ct, ("status", report.Status), ("error", report.Error), ("members", report.MemberRows),
             ("claims", report.ClaimRows), ("new_members", report.NewMemberFacts), ("new_claims", report.NewClaimFacts),
             ("duplicates", report.Duplicates), ("rejected", report.Rejected), ("changed", changed), ("run", run),
@@ -139,6 +150,11 @@ public sealed class Ingestion(Database database, Projection projection, SafetyEv
             VALUES (@tenant, @feed, @hash, @source, @reason, @page, @pos, @payload, @run, @rejected_at)
             ON CONFLICT (tenant, feed, fingerprint) DO UPDATE
             SET last_seen = now(), recovered_at = NULL, run_id = EXCLUDED.run_id
+            WHERE NOT (quarantine.feed = 'members_v2' AND quarantine.recovered_at IS NOT NULL
+                AND quarantine.rejected_at IS NOT NULL AND EXISTS (
+                    SELECT FROM evidence e WHERE e.tenant = quarantine.tenant AND e.source_id = quarantine.source_id
+                      AND e.feed = 'members' AND e.schema_version = 2
+                      AND (e.body->>'EffectiveAt')::timestamptz > quarantine.rejected_at))
             """, ct, ("run", run), ("feed", issue.Feed), ("hash", Canonical.Fingerprint(new { date, issue })),
             ("source", issue.MemberId), ("reason", issue.Reason), ("page", issue.Page), ("rejected_at", issue.EffectiveAt),
             ("pos", issue.Row), ("payload", issue.Payload));
@@ -159,7 +175,17 @@ public sealed class Ingestion(Database database, Projection projection, SafetyEv
                     WHEN q.feed = 'claims' AND NOT @includes_v1 THEN true
                     ELSE @includes_v1 AND @date >= coalesce(failed.snapshot_date,
                         (SELECT max(snapshot_date) FROM ingest_runs WHERE tenant = @tenant)) END
-                AND CASE WHEN q.position = 0 THEN
+                AND CASE WHEN q.position = 0 AND q.feed = 'members_v2' THEN
+                    EXISTS (SELECT FROM corrected ok WHERE ok.feed = q.feed AND ok.page = q.page)
+                    AND EXISTS (SELECT FROM evidence e JOIN ingest_runs prior USING (tenant, run_id)
+                        WHERE e.tenant = @tenant AND e.feed = 'members' AND e.schema_version = 2
+                            AND e.page = q.page AND prior.started_at < failed.started_at)
+                    AND NOT EXISTS (
+                        SELECT FROM evidence e WHERE e.tenant = @tenant AND e.feed = 'members' AND e.schema_version = 2
+                          AND e.page = q.page AND NOT EXISTS (
+                              SELECT FROM corrected ok WHERE ok.feed = q.feed AND ok.page = q.page AND ok.id = e.source_id
+                                  AND ok.explicit_safety AND ok.effective_at >= (e.body->>'EffectiveAt')::timestamptz))
+                WHEN q.position = 0 THEN
                     q.feed = 'claims' OR (SELECT bool_and(explicit_safety) FROM corrected
                         WHERE feed = CASE WHEN q.feed = 'metadata' AND failed.export_mode = 'v2' THEN 'members_v2'
                             WHEN q.feed = 'metadata' THEN 'members' ELSE q.feed END)

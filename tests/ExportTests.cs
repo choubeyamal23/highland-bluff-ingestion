@@ -81,8 +81,8 @@ public sealed class ExportTests
     [Fact]
     public void Optional_risk_is_not_an_eligibility_or_ranking_rule()
     {
-        Assert.Equal(99, Member("""{"mbr_id":"T","risk_tier":99}""").RiskTier);
-        var row = Member("""{"mbr_id":"T","risk_tier":"novel","open_gaps":["CBP"]}""");
+        Assert.Equal(99, Member("""{"mbr_id":"T","risk_tier":99,"outreach_consent":"unknown"}""").RiskTier);
+        var row = Member("""{"mbr_id":"T","risk_tier":"novel","open_gaps":["CBP"],"outreach_consent":"unknown"}""");
         var data = new RecordSet();
         data.Members.Add(row);
         var member = Assert.Single(Reconciliation.Build(MergeTests.Rules, data));
@@ -119,8 +119,8 @@ public sealed class ExportTests
     public void Explicit_bad_phone_prevents_linking_and_supersedes_a_good_number_without_exclusion(string json)
     {
         var good = MergeTests.Original;
-        var update = Member($$"""{"mbr_id":"test-a","phone":{{json}}}""") with { EffectiveAt = good.EffectiveAt.AddDays(1) };
-        var missing = Member("""{"mbr_id":"test-a","phone":null}""") with { EffectiveAt = update.EffectiveAt };
+        var update = Member($$"""{"mbr_id":"test-a","phone":{{json}},"outreach_consent":"granted"}""") with { EffectiveAt = good.EffectiveAt.AddDays(1) };
+        var missing = Member("""{"mbr_id":"test-a","phone":null,"outreach_consent":"granted"}""") with { EffectiveAt = update.EffectiveAt };
         Assert.Null(missing.Phone);
         Assert.NotNull(new MemberMerge([good, missing]).Identity(MergeTests.Rules));
         var merge = new MemberMerge([update, good]);
@@ -133,11 +133,11 @@ public sealed class ExportTests
     [Theory]
     [InlineData("""{"mbr_id":"  "}""")]
     [InlineData("""{"mbr_id":"T","outreach_consent":"yes"}""")]
-    [InlineData("""{"mbr_id":"T","last_contact_at":"2026-01-01T00:00:00","last_contact_outcome":"reached"}""")]
-    [InlineData("""{"mbr_id":"T","last_contact_outcome":"wrong_number"}""")]
-    [InlineData("""{"mbr_id":"T","birth_year":"bad"}""")]
-    [InlineData("""{"mbr_id":"T","first_name":"a\nb"}""")]
-    [InlineData("""{"mbr_id":"T","open_gaps":[42]}""")]
+    [InlineData("""{"mbr_id":"T","outreach_consent":"unknown","last_contact_at":"2026-01-01T00:00:00","last_contact_outcome":"reached"}""")]
+    [InlineData("""{"mbr_id":"T","outreach_consent":"unknown","last_contact_outcome":"wrong_number"}""")]
+    [InlineData("""{"mbr_id":"T","outreach_consent":"unknown","birth_year":"bad"}""")]
+    [InlineData("""{"mbr_id":"T","outreach_consent":"unknown","first_name":"a\nb"}""")]
+    [InlineData("""{"mbr_id":"T","outreach_consent":"unknown","open_gaps":[42]}""")]
     public void Invalid_rows_are_not_coerced_to_safe_values(string json) =>
         Assert.Throws<InvalidFeed>(() => Member(json));
 }

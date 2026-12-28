@@ -28,10 +28,10 @@ public static class HighlandExport
     public static MemberFact Member(JsonElement row, DateOnly snapshot)
     {
         var id = MemberId(row) ?? throw new InvalidFeed("invalid_member_id");
-        Consent? consent = Text(row, "outreach_consent")?.ToLowerInvariant() switch
+        var consent = Text(row, "outreach_consent")?.ToLowerInvariant() switch
         {
             "unknown" => Consent.Unknown, "granted" => Consent.Granted, "revoked" => Consent.Revoked,
-            null => null, _ => throw new InvalidFeed("invalid_consent")
+            _ => throw new InvalidFeed("invalid_consent")
         };
         Enrollment? enrollment = Text(row, "enrollment_status")?.ToLowerInvariant() switch
         {
