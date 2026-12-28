@@ -85,7 +85,9 @@ $retry = Send-Json '/outcomes' $event
 $history = Send-Json '/outcomes/history' @{member_id=$first.member_id}
 ```
 
-The reviewer key represents practice staff. They resolve identity ambiguity and acknowledge routine flags. A split keeps claims and outcomes on their original aliases and holds both sides. An optional, independently provisioned **different** `HIGHLAND_MATEO_KEY` uses the same token exchange for the consent lead. Without it, reinstatement and separation holds stay closed. Confirmation is bound to the current safety evidence, not a permanent override. Consent changes and invalid data need verified source updates. Queue targets are four business hours for safety and one business day for routine cases (assumption: 09:00-17:00 UTC weekdays, no holidays). Overdue cases are marked for practice leads; consent questions go to Mateo. Escalations are visible, not notifications.
+The reviewer key represents practice staff. They resolve identity ambiguity and acknowledge routine flags. A split keeps claims and outcomes on their original aliases and holds both sides. An optional, independently provisioned **different** `HIGHLAND_MATEO_KEY` uses the same token exchange for the consent lead. Without it, reinstatement and separation holds stay closed. Confirmation is bound to the current safety evidence, not a permanent override. Consent changes and invalid data need verified source updates.
+
+Practice staff have four business hours for safety and one business day for routine cases. For this California ACO, assume 09:00-17:00 Monday-Friday in `America/Los_Angeles`, observing daylight saving but not holidays. Instants are stored and returned in UTC; business hours do not affect event ordering. Overdue cases are marked for practice leads; consent questions go to Mateo. Escalations are visible, not notifications.
 
 ## Evidence, decisions and limits
 

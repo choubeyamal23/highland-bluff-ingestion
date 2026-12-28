@@ -9,13 +9,17 @@ namespace Highland.Tests;
 public sealed class ReviewClockTests
 {
     [Theory]
-    [InlineData("2026-01-09T15:00:00Z", true, "2026-01-12T11:00:00Z")]
-    [InlineData("2026-01-09T15:00:00Z", false, "2026-01-12T15:00:00Z")]
-    [InlineData("2026-01-10T12:00:00Z", true, "2026-01-12T13:00:00Z")]
-    [InlineData("2026-01-12T07:00:00Z", false, "2026-01-12T17:00:00Z")]
-    public void Targets_exclude_weekends_and_closed_hours(string start, bool safety, string expected)
+    [InlineData("2026-01-09T23:00:00Z", true, "2026-01-12T19:00:00Z")]
+    [InlineData("2026-01-09T23:00:00Z", false, "2026-01-12T23:00:00Z")]
+    [InlineData("2026-01-10T12:00:00Z", true, "2026-01-12T21:00:00Z")]
+    [InlineData("2026-01-12T07:00:00Z", false, "2026-01-13T01:00:00Z")]
+    [InlineData("2026-03-06T23:00:00Z", true, "2026-03-09T18:00:00Z")]
+    [InlineData("2026-10-30T22:00:00Z", true, "2026-11-02T19:00:00Z")]
+    public void Targets_exclude_weekends_and_closed_hours_across_Pacific_clock_changes(string start, bool safety, string expected)
     {
-        Assert.Equal(Canonical.Instant(expected), ReviewClock.DueAt(Canonical.Instant(start)!.Value, safety));
+        var due = ReviewClock.DueAt(Canonical.Instant(start)!.Value, safety);
+        Assert.Equal(Canonical.Instant(expected), due);
+        Assert.Equal(TimeSpan.Zero, due.Offset);
     }
 }
 
