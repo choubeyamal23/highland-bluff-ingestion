@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Highland;
+using Highland.Domain;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.RateLimiting;
 using Npgsql;
@@ -11,7 +12,10 @@ public static class ApiHost
 {
     public static WebApplication Build(string[] args)
     {
-        var builder = WebApplication.CreateBuilder(args);
+        var builder = WebApplication.CreateBuilder(new WebApplicationOptions
+        {
+            Args = args, ContentRootPath = AppContext.BaseDirectory
+        });
         // Default hosting diagnostics include request targets and exception text.
         builder.Logging.ClearProviders();
         builder.WebHost.UseUrls($"http://0.0.0.0:{builder.Configuration["PORT"] ?? "8080"}");
@@ -25,6 +29,7 @@ public static class ApiHost
         builder.Services.AddSingleton<Database>();
         builder.Services.AddHostedService(sp => sp.GetRequiredService<Database>());
         builder.Services.AddSingleton<Access>();
+        builder.Services.AddSingleton(new Policy(builder.Configuration.GetRequiredSection("Policy").Get<PolicyOptions>()!));
         builder.Services.AddRateLimiter(options =>
         {
             options.OnRejected = (context, _) =>

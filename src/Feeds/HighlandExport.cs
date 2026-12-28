@@ -24,7 +24,6 @@ public static class HighlandExport
         var language = Text(row, "preferred_language");
         if (language is not null)
             language = Canonical.Language(language) ?? throw new InvalidFeed("invalid_language");
-        var phone = Text(row, "phone", 64);
         var sex = Text(row, "sex")?.ToUpperInvariant();
         if (sex is not (null or "M" or "F" or "X" or "U"))
             throw new InvalidFeed("invalid_sex");
@@ -50,7 +49,7 @@ public static class HighlandExport
         // This export has no general update instant. Contact time dates only the outcome.
         var effective = new DateTimeOffset(snapshot.ToDateTime(TimeOnly.MinValue, DateTimeKind.Utc));
         return new(id, snapshot, effective, Text(row, "first_name"), Text(row, "last_name"), sex,
-            year, Canonical.Phone(phone) ?? phone, language, Text(row, "care_manager"), tier,
+            year, Phone(row), language, Text(row, "care_manager"), tier,
             Gaps(row), contact, consent, enrollment);
     }
 
@@ -86,6 +85,15 @@ public static class HighlandExport
 
     private static string? OptionalId(JsonElement row, string name) =>
         Text(row, name) is { } text ? Canonical.Id(text) ?? throw new InvalidFeed("invalid_claim_id") : null;
+
+    private static string? Phone(JsonElement row)
+    {
+        if (!row.TryGetProperty("phone", out var value) || value.ValueKind == JsonValueKind.Null)
+            return null;
+        // Null means no update. An explicit unusable value supersedes a previously usable number.
+        var text = value.ValueKind == JsonValueKind.String ? Canonical.Text(value.GetString(), 64) : null;
+        return Canonical.Phone(text) ?? string.Empty;
+    }
 
     private static string[] Gaps(JsonElement row)
     {

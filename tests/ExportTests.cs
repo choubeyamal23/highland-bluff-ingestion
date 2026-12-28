@@ -44,6 +44,25 @@ public sealed class ExportTests
     }
 
     [Theory]
+    [InlineData("\"   \"")]
+    [InlineData("\"no number\"")]
+    [InlineData("123")]
+    [InlineData("\"+1202555010\"")]
+    public void Explicit_bad_phone_prevents_linking_and_supersedes_a_good_number_without_exclusion(string json)
+    {
+        var good = MergeTests.Original;
+        var update = Member($$"""{"mbr_id":"test-a","phone":{{json}}}""") with { EffectiveAt = good.EffectiveAt.AddDays(1) };
+        var missing = Member("""{"mbr_id":"test-a","phone":null}""") with { EffectiveAt = update.EffectiveAt };
+        Assert.Null(missing.Phone);
+        Assert.NotNull(new MemberMerge([good, missing]).Identity(MergeTests.Rules));
+        var merge = new MemberMerge([update, good]);
+        Assert.Null(merge.Identity(MergeTests.Rules));
+        var result = merge.Resolve(MergeTests.Rules, [], [], [], [], new HashSet<string>(), []);
+        Assert.True(result.Listed);
+        Assert.Equal("unusable_phone", result.PhoneBlock(MergeTests.At, MergeTests.Rules));
+    }
+
+    [Theory]
     [InlineData("""{"mbr_id":"  "}""")]
     [InlineData("""{"mbr_id":"T","outreach_consent":"yes"}""")]
     [InlineData("""{"mbr_id":"T","last_contact_at":"2026-01-01T00:00:00","last_contact_outcome":"reached"}""")]

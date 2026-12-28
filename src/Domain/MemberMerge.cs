@@ -1,0 +1,125 @@
+namespace Highland.Domain;
+
+public sealed class MemberMerge
+{
+    private sealed record Event(MemberFact Fact, string Hash);
+    private sealed record Signal<T>(T Value, DateTimeOffset At, string Hash) where T : struct;
+    private sealed record ContactEvent(Contact Contact, string? Phone, string Hash);
+
+    private readonly Event[] events;
+    private readonly Dictionary<string, string> sources = new(StringComparer.Ordinal);
+
+    public MemberMerge(IEnumerable<MemberFact> facts)
+    {
+        events = facts.Select(f => new Event(f, Canonical.Fingerprint(f))).DistinctBy(e => e.Hash)
+            .OrderByDescending(e => e.Fact.EffectiveAt).ThenBy(e => e.Hash, StringComparer.Ordinal).ToArray();
+        if (events.Length == 0)
+            throw new ArgumentException("missing_member_facts");
+    }
+
+    public (string First, string Last, int Year, string Phone)? Identity(Policy policy)
+    {
+        if (Field("first_name", f => f.FirstName) is not { } first
+            || Field("last_name", f => f.LastName) is not { } last
+            || Field("birth_year", f => f.BirthYear) is not { } year
+            || Canonical.Phone(Phone()) is not { } phone)
+            return null;
+        return (policy.NameKey(first), last.ToUpperInvariant(), year, phone);
+    }
+
+    public string? Sex => Field("sex", f => f.Sex);
+
+    private string? Phone()
+    {
+        var winner = events.Where(e => e.Fact.Phone is not null)
+            .OrderByDescending(e => e.Fact.EffectiveAt)
+            .ThenByDescending(e => Canonical.Phone(e.Fact.Phone) is null).FirstOrDefault();
+        if (winner is null)
+            return null;
+        sources["phone"] = winner.Hash;
+        return winner.Fact.Phone;
+    }
+
+    private T? Field<T>(string name, Func<MemberFact, T?> read)
+    {
+        foreach (var e in events)
+        {
+            if (read(e.Fact) is not { } value)
+                continue;
+            sources[name] = e.Hash;
+            return value;
+        }
+        return default;
+    }
+
+    private T? Latest<T>(string name, Signal<T>[] signals, Func<T, int> severity) where T : struct
+    {
+        var winner = signals.OrderByDescending(s => s.At).ThenByDescending(s => severity(s.Value))
+            .ThenBy(s => s.Hash, StringComparer.Ordinal).FirstOrDefault();
+        if (winner is null)
+            return null;
+        sources[name] = winner.Hash;
+        return winner.Value;
+    }
+
+    public MemberState Resolve(Policy policy, IEnumerable<ClaimFact> claims, IEnumerable<OutcomeFact> outcomes,
+        string[] possibleMatches, IEnumerable<string> externalHolds, IReadOnlySet<string> approvals,
+        string[] separationEvidence)
+    {
+        sources.Clear();
+        var facts = events.Select(e => e.Fact).ToArray();
+        var aliases = facts.Select(f => f.MemberId).Distinct().Order(StringComparer.Ordinal).ToArray();
+        var gaps = GapReconciliation.Evaluate(policy, facts, claims);
+        var contacts = events.Where(e => e.Fact.LastContact is not null)
+            .Select(e => new ContactEvent(e.Fact.LastContact!, e.Fact.Phone, e.Hash))
+            .Concat(outcomes.Select(o => new ContactEvent(o.Contact, o.Phone, Canonical.Fingerprint(o))))
+            .OrderByDescending(e => e.Contact.At).ThenByDescending(e => e.Contact.Outcome == Disposition.WrongNumber)
+            .ThenBy(e => e.Hash, StringComparer.Ordinal).ToArray();
+        var last = contacts.FirstOrDefault();
+        if (last is not null)
+            sources["last_contact"] = last.Hash;
+        var phone = Phone();
+        var wrongNumber = contacts.Any(c => c.Contact.Outcome == Disposition.WrongNumber
+            && (Canonical.Phone(c.Phone) is null || Canonical.Phone(c.Phone) == Canonical.Phone(phone)));
+
+        var consents = events.Where(e => e.Fact.Consent.HasValue)
+            .Select(e => new Signal<Consent>(e.Fact.Consent!.Value, e.Fact.EffectiveAt, e.Hash))
+            .Concat(contacts.Where(c => c.Contact.Outcome == Disposition.OptOut)
+                .Select(c => new Signal<Consent>(Consent.Revoked, c.Contact.At, c.Hash))).ToArray();
+        var enrollments = events.Where(e => e.Fact.Enrollment.HasValue)
+            .Select(e => new Signal<Enrollment>(e.Fact.Enrollment!.Value, e.Fact.EffectiveAt, e.Hash))
+            .Concat(contacts.Where(c => c.Contact.Outcome == Disposition.ReportedDeceased)
+                .Select(c => new Signal<Enrollment>(Enrollment.Deceased, c.Contact.At, c.Hash))).ToArray();
+        var consent = Latest("consent", consents, c => c switch { Consent.Revoked => 2, Consent.Unknown => 1, _ => 0 });
+        var enrollment = Latest("enrollment", enrollments, e => e switch
+            { Enrollment.Deceased => 2, Enrollment.Pending => 1, _ => 0 });
+
+        var holds = new SortedSet<string>(externalHolds, StringComparer.Ordinal);
+        var reviews = new SortedSet<string>(StringComparer.Ordinal);
+        if (possibleMatches.Length > 0) holds.Add("ambiguous_identity");
+        if (gaps.ClaimConflict) holds.Add("claim_conflict");
+        if (gaps.UnmappedGap) reviews.Add("unmapped_gap");
+        if (consent is null or Consent.Unknown) reviews.Add("consent_review");
+        if (enrollment is null) reviews.Add("enrollment_review");
+        if (wrongNumber) reviews.Add("wrong_number");
+        if (Canonical.Phone(phone) is null) reviews.Add("unusable_phone");
+        if (events.Any(e => e.Fact.LastContact is { } c
+            && DateOnly.FromDateTime(c.At.UtcDateTime) > e.Fact.Snapshot))
+            reviews.Add("contact_after_snapshot");
+
+        // A newer permissive fact cannot by itself undo an older safety signal.
+        string? basis = null;
+        if (separationEvidence.Length > 0
+            || consent != Consent.Revoked && consents.Any(s => s.Value == Consent.Revoked)
+            || enrollment != Enrollment.Deceased && enrollments.Any(s => s.Value == Enrollment.Deceased))
+        {
+            basis = Canonical.Fingerprint(new { aliases, consents, enrollments, separationEvidence });
+            if (!approvals.Contains(basis))
+                holds.Add("safety_confirmation");
+        }
+        return new(aliases[0], aliases, Field("first_name", f => f.FirstName), Field("last_name", f => f.LastName),
+            Sex, Field("birth_year", f => f.BirthYear), phone, Field("preferred_language", f => f.PreferredLanguage),
+            Field("care_manager", f => f.CareManager), Field("risk_tier", f => f.RiskTier), consent, enrollment,
+            last?.Contact, wrongNumber, gaps, [.. holds], [.. reviews], possibleMatches, basis, new(sources));
+    }
+}
