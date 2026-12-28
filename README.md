@@ -6,29 +6,40 @@ ASP.NET Core 10 and PostgreSQL. One seeded Highland Bluff Health Partners ACO te
 
 [Railway service](https://highland-api-production.up.railway.app) | [Liveness](https://highland-api-production.up.railway.app/health) | [Readiness](https://highland-api-production.up.railway.app/ready)
 
-Obtain the reviewer key privately from the operator and load it into `HIGHLAND_API_KEY` in your process. No key is in Git. Exchange it with `POST /auth/token` using `Authorization: Bearer <reviewer key>`; send the returned `access_token` instead on protected routes. Tokens are random, stored as digests, expire in 900 seconds, and bind the actor and tenant server-side. Neither a tenant field nor a manager filter grants access. Use HTTPS outside localhost. Don't log headers, request bodies or member responses.
+**No operator key is needed for an enabled review sandbox.** Check `sandbox_enabled` at `/`. `POST /demo/session` without credentials or a body creates a **new empty, isolated tenant** for 15 minutes. Keep its bearer in memory and use it throughout; a second session cannot resume the first. Only the exact five public synthetic fixtures can be imported. Use HTTPS outside localhost. Don't log headers, request bodies or member responses.
 
-PowerShell, with a key already in the environment:
+PowerShell walkthrough (prints only health and aggregate results):
 
 ```powershell
 $base = 'https://highland-api-production.up.railway.app'  # or http://127.0.0.1:8080
-$auth = Invoke-RestMethod -Method Post -Uri "$base/auth/token" -Headers @{Authorization="Bearer $env:HIGHLAND_API_KEY"}
+Invoke-RestMethod "$base/health"
+Invoke-RestMethod "$base/ready"
+$auth = Invoke-RestMethod -Method Post -Uri "$base/demo/session"
 $headers = @{Authorization="Bearer $($auth.access_token)"}
 function Send-Json($route, $body) {
     Invoke-RestMethod -Method Post -Uri "$base$route" -Headers $headers -ContentType 'application/json' -Body ($body | ConvertTo-Json -Depth 6)
 }
 $run = Send-Json '/ingest' @{}
-$status = Invoke-RestMethod -Uri "$base/admin/status" -Headers $headers
-$status.counts
+$replay = Send-Json '/ingest' @{}
+$replay | Select-Object duplicates, changed
 $page = Send-Json '/worklist' @{limit=50}
 $first = $page.items[0]
 $member = Send-Json '/members/lookup' @{member_id=$first.member_id}
 $search = Send-Json '/members/search' @{term=$first.member_id}
 $team = Send-Json '/worklist' @{care_manager=$first.care_manager; limit=10}
 $check = Send-Json '/precontact' @{member_id=$first.member_id; version_id=$first.version_id}
+$event = @{member_id=$first.member_id; version_id=$first.version_id; idempotency_key=[guid]::NewGuid()
+           occurred_at=[DateTimeOffset]::UtcNow.ToString('o'); outcome='no_answer'}
+$receipt = Send-Json '/outcomes' $event
+$retry = Send-Json '/outcomes' $event
+$history = Send-Json '/outcomes/history' @{member_id=$first.member_id}
+$status = Invoke-RestMethod -Uri "$base/admin/status" -Headers $headers
+$status.counts
 ```
 
-The hosted database may already be loaded. A second ingest is intentionally a no-op for business records. The commands above keep member data in memory; only aggregate counts are printed.
+Expected: replay `duplicates=123`, `changed=0`; status `golden=112`, `listed=95`, `outcomes=1`. The example records a synthetic event, not a real call. No sandbox can authorize safety release or access the operator tenant.
+
+**Operator controls:** `HIGHLAND_REVIEW_SANDBOX=true` enables keyless sessions on a synthetic-only deployment. Default off (404); disabling also rejects existing demo tokens. Six starts per rolling minute, at most 20 sandboxes including those awaiting cleanup; 429 includes `Retry-After`. Expiry is enforced on every request. A once-per-minute worker removes only expired, explicitly marked demo tenants and their records, even after disabling. The operator credential is separate: exchange `HIGHLAND_API_KEY` privately at `POST /auth/token` with `Authorization: Bearer <operator key>`. Random tokens are stored as digests, expire after 900 seconds, and bind the actor and tenant server-side. Neither a tenant field nor manager selection grants access.
 
 ## Run locally
 
@@ -42,17 +53,18 @@ function New-LocalSecret {
 }
 $env:PGPASSWORD = New-LocalSecret
 $env:HIGHLAND_API_KEY = New-LocalSecret
+$env:HIGHLAND_REVIEW_SANDBOX = 'true'   # optional; only for the synthetic walkthrough
 docker compose up --build -d
 Invoke-RestMethod 'http://127.0.0.1:8080/ready'
 ```
 
-Wait for readiness, then use the quick start with the localhost base and local key. `docker compose down` retains the database volume: keep the same database password on restart. `HIGHLAND_LOCAL_PORT` changes the published port. Without Compose, provide `PGHOST`, `PGPORT`, `PGDATABASE`, `PGUSER`, `PGPASSWORD`, `HIGHLAND_API_KEY` and optionally `PORT` (default 8080); run `dotnet run --project .\src\Highland.Api.csproj` or deploy the root Dockerfile. Startup applies numbered SQL migrations under a PostgreSQL lock. Railway supplies `PORT`; its PostgreSQL service supplies the five `PG*` variables.
+Wait for readiness, then use the quick start with the localhost base. For the persistent seeded tenant instead, replace the `$auth` line with `$auth = Invoke-RestMethod -Method Post -Uri "$base/auth/token" -Headers @{Authorization="Bearer $env:HIGHLAND_API_KEY"}`. `docker compose down` retains the database volume: keep the same database password on restart. `HIGHLAND_LOCAL_PORT` changes the published port. Without Compose, provide `PGHOST`, `PGPORT`, `PGDATABASE`, `PGUSER`, `PGPASSWORD`, `HIGHLAND_API_KEY` and optionally `PORT` (default 8080); run `dotnet run --project .\src\Highland.Api.csproj` or deploy the root Dockerfile. Startup applies numbered SQL migrations under a PostgreSQL lock. Railway supplies `PORT`; its PostgreSQL service supplies the five `PG*` variables.
 
 With .NET 10 SDK and Docker running, `dotnet test .\Highland.slnx -c Release` runs domain tests and HTTP integration tests against disposable PostgreSQL 17, not the hosted database. `--filter "Category!=Postgres"` runs only the file and domain cases. No vendor or hosted credentials are needed.
 
 ## API contract
 
-`GET /`, `/health`, `/ready` and the key exchange are public routes. Everything else requires a session bearer. JSON uses snake case. **No query strings or identifiers in paths.** Use a JSON object for POSTs. Invalid bodies return 400, bad/expired sessions 401, absent or out-of-scope resources 404, conflicts 409. Responses are non-cacheable.
+`GET /`, `/health`, `/ready`, the optional sandbox entry point and the operator key exchange are public routes. Everything else requires a session bearer. JSON uses snake case. **No query strings or identifiers in paths.** Use a JSON object for data POSTs. Invalid bodies return 400, bad/expired sessions 401, unauthorized safety decisions 403, absent or out-of-scope resources 404, conflicts 409. Responses are non-cacheable.
 
 | Route | Request and behavior |
 |---|---|
@@ -79,17 +91,9 @@ With .NET 10 SDK and Docker running, `dotnet test .\Highland.slnx -c Release` ru
 
 For search, worklist and outcome history, `limit` defaults to 50 (1-50). Send `next` unchanged as `after` in the next body with the same filters. A null `next` ends the sequence. Pages are stable for a fixed dataset, not a frozen snapshot during concurrent changes.
 
-Outcome vocabulary: `no_answer`, `voicemail`, `reached`, `wrong_number`, `opt_out`, `reported_deceased`. Record real historical reports even after eligibility changes. Only the latest event changes last contact. `wrong_number` suppresses that channel, not the list entry; supply `version_id` to attribute a delayed report to the previously seen number. An opt-out or reported death is a safety signal. Example for the **local synthetic database only**:
+Outcome vocabulary: `no_answer`, `voicemail`, `reached`, `wrong_number`, `opt_out`, `reported_deceased`. Record historical reports even after eligibility changes. Only the latest event changes last contact. `wrong_number` suppresses that channel, not the list entry; supply `version_id` to attribute a delayed report to the previously seen number. An opt-out or reported death is a safety signal.
 
-```powershell
-$event = @{member_id=$first.member_id; version_id=$first.version_id; idempotency_key=[guid]::NewGuid()
-           occurred_at=[DateTimeOffset]::UtcNow.ToString('o'); outcome='no_answer'}
-$receipt = Send-Json '/outcomes' $event
-$retry = Send-Json '/outcomes' $event
-$history = Send-Json '/outcomes/history' @{member_id=$first.member_id}
-```
-
-The reviewer key represents practice staff. They resolve identity ambiguity and acknowledge routine flags. A split keeps claims and outcomes on their original aliases and holds both sides. An optional, independently provisioned **different** `HIGHLAND_MATEO_KEY` uses the same token exchange for the consent lead. Without it, reinstatement and separation holds stay closed. Confirmation is bound to the current safety evidence, not a permanent override. Consent changes and invalid data need verified source updates.
+The operator key represents practice staff. They resolve identity ambiguity and acknowledge routine flags. A split keeps claims and outcomes on their original aliases and holds both sides. An optional, independently provisioned **different** `HIGHLAND_MATEO_KEY` uses the same token exchange for the consent lead. Without it, reinstatement and separation holds stay closed. Confirmation is bound to the current safety evidence, not a permanent override. Consent changes and invalid data need verified source updates.
 
 Practice staff have four business hours for safety and one business day for routine cases. For this California ACO, assume 09:00-17:00 Monday-Friday in `America/Los_Angeles`, observing daylight saving but not holidays. Instants are stored and returned in UTC; business hours do not affect event ordering. Overdue cases are marked for practice leads; consent questions go to Mateo. Escalations are visible, not notifications.
 
@@ -104,7 +108,7 @@ Practice staff have four business hours for safety and one business day for rout
 - Kickoff safety rules override ranking: never list revoked, deceased, held or zero-gap members. Unknown consent is reviewable, not opt-out or permission. Pending enrollment alone is not exclusion. Unusable numbers go to review; no alternate channel is assumed. A late contrary safety fact or attempted reinstatement stays held pending Mateo. No automatic expiry. Language is the latest explicit preference; missing or non-English is flagged. Routing is not authorization. Cooldowns default off (`Policy:CooldownHours`). Caller must check immediately before outreach; there is no atomic transaction with an external dialer.
 - **Observed hosted smoke:** [ingest revision](https://github.com/choubeyamal23/highland-bluff-ingestion/commit/d3e59be53733266c76be1b3993fc964e4ab67e74) inserted 115 member facts and eight claims. Page 2/full replay: 50/123 duplicates, zero changed. Before linking there are 97 non-revoked source candidates. After linking: 112 golden, 15 revoked, two other gap-free, 95 listed (40 two-gap, 55 one-gap). This is **not** a callable count. [Read revision](https://github.com/choubeyamal23/highland-bluff-ingestion/commit/445b9ecb788180cf95b83b64f53df670e0b9e6b0) matched independent source-derived order for all 95, six manager partitions and 24 Spanish-language entries. No deceased fixture rows; tests construct that case.
 
-**Cuts:** no live feed, incremental watermark, external contact delivery, worklist UI, production identity provider, automated escalations or clinical inference. This is a synthetic-data exercise, not production clearance. A shared reviewer credential identifies the practice role, not individual staff. Database access and hosting/proxy logs need separate operational controls; application logging excludes paths, payloads, identifiers and secrets.
+**Cuts:** no live feed, incremental watermark, external contact delivery, worklist UI, production identity provider, automated escalations or clinical inference. This is a synthetic-data exercise, not production clearance. A shared operator credential identifies the practice role, not individual staff. Database access and hosting/proxy logs need separate operational controls; application logging excludes paths, payloads, identifiers and secrets.
 
 ## Architecture at 5 million records per tenant
 

@@ -97,6 +97,7 @@ public sealed class Database(IConfiguration configuration, Policy policy) : Back
                 AND to_regclass('routed_members') IS NOT NULL
                 AND to_regclass('outcomes') IS NOT NULL
                 AND to_regclass('ingest_runs') IS NOT NULL
+                AND to_regclass('review_sandboxes') IS NOT NULL
             """);
         cmd.Parameters.AddWithValue("tenant", Access.Tenant);
         return await cmd.ExecuteScalarAsync(ct) is true;

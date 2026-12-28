@@ -15,6 +15,8 @@ public sealed class Ingestion(Database database, Projection projection)
 {
     public async Task<IngestReport> ImportAsync(Caller caller, Snapshot batch, int? page, CancellationToken ct)
     {
+        if (caller.Actor == Access.Demo && !batch.PublicFixture)
+            return new("rejected", "demo_fixtures_unavailable");
         if (page is <= 0 || !batch.Incomplete && page > batch.Pages)
             return new("rejected", "invalid_page");
         await using var session = await database.OpenAsync(caller, ct);

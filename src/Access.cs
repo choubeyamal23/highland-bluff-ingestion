@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text;
+using Npgsql;
 
 namespace Highland;
 
@@ -9,7 +10,9 @@ public sealed class Access(Database database, IConfiguration config)
 {
     public const string Tenant = "highland-bluff";
     public const string SafetyLead = "safety_lead";
-    private const int LifetimeSeconds = 900;
+    public const string Demo = "demo";
+    internal const int LifetimeSeconds = 900;
+    public bool DemoEnabled { get; } = string.Equals(config["HIGHLAND_REVIEW_SANDBOX"], "true", StringComparison.OrdinalIgnoreCase);
     private readonly byte[]? key = KeyDigest(config["HIGHLAND_API_KEY"]);
     private readonly byte[]? safetyKey = KeyDigest(config["HIGHLAND_MATEO_KEY"]);
     private readonly bool safetyConfigured = !string.IsNullOrEmpty(config["HIGHLAND_MATEO_KEY"]);
@@ -39,15 +42,22 @@ public sealed class Access(Database database, IConfiguration config)
         if (!practice && !lead)
             return Results.Unauthorized();
 
+        await using var connection = await database.Source.OpenConnectionAsync(ct);
+        await using var cleanup = new NpgsqlCommand("DELETE FROM access_tokens WHERE expires_at <= now()", connection);
+        await cleanup.ExecuteNonQueryAsync(ct);
+        return await IssueAsync(connection, Tenant, lead ? SafetyLead : "practice", ct);
+    }
+
+    internal static async Task<IResult> IssueAsync(NpgsqlConnection connection, string tenant, string actor, CancellationToken ct)
+    {
         var token = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
-        await using var cmd = database.Source.CreateCommand("""
-            DELETE FROM access_tokens WHERE expires_at <= now();
+        await using var cmd = new NpgsqlCommand("""
             INSERT INTO access_tokens (digest, tenant, actor, expires_at)
-            VALUES (@digest, @tenant, @actor, now() + @lifetime);
-            """);
+            VALUES (@digest, @tenant, @actor, now() + @lifetime)
+            """, connection);
         cmd.Parameters.AddWithValue("digest", KeyDigest(token)!);
-        cmd.Parameters.AddWithValue("tenant", Tenant);
-        cmd.Parameters.AddWithValue("actor", lead ? SafetyLead : "practice");
+        cmd.Parameters.AddWithValue("tenant", tenant);
+        cmd.Parameters.AddWithValue("actor", actor);
         cmd.Parameters.AddWithValue("lifetime", TimeSpan.FromSeconds(LifetimeSeconds));
         await cmd.ExecuteNonQueryAsync(ct);
         return Results.Ok(new { access_token = token, token_type = "Bearer", expires_in = LifetimeSeconds });
@@ -58,13 +68,17 @@ public sealed class Access(Database database, IConfiguration config)
         if (BearerDigest(request) is not { } digest)
             return null;
         await using var cmd = database.Source.CreateCommand("""
-            SELECT tenant, actor FROM access_tokens WHERE digest = @digest AND expires_at > now()
+            SELECT t.tenant, t.actor, s.tenant IS NOT NULL AS sandbox, s.expires_at > now() AS active
+            FROM access_tokens t LEFT JOIN review_sandboxes s ON s.tenant = t.tenant
+            WHERE t.digest = @digest AND t.expires_at > now()
             """);
         cmd.Parameters.AddWithValue("digest", digest);
         await using var reader = await cmd.ExecuteReaderAsync(ct);
         if (!await reader.ReadAsync(ct))
             return null;
         var actor = reader.GetString(1);
+        if (reader.GetBoolean(2))
+            return DemoEnabled && actor == Demo && reader.GetBoolean(3) ? new Caller(reader.GetString(0), Demo) : null;
         return actor == "practice" || actor == SafetyLead && safetyConfigured
             ? new Caller(reader.GetString(0), actor) : null;
     }

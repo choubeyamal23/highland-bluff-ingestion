@@ -18,10 +18,12 @@ public sealed class Postgres : IAsyncLifetime
     private string? container;
     private int port;
 
-    public async Task InitializeAsync()
+    public Task InitializeAsync() => StartClusterAsync([], []);
+
+    public async Task StartClusterAsync(string[] containerArgs, string[] serverArgs)
     {
-        container = await Docker("run", "--rm", "-d", "-p", "127.0.0.1::5432", "-e", "POSTGRES_PASSWORD",
-            "postgres:17-alpine");
+        container = await Docker(["run", "--rm", "-d", "-p", "127.0.0.1::5432", "-e", "POSTGRES_PASSWORD",
+            .. containerArgs, "postgres:17-alpine", .. serverArgs]);
         port = int.Parse((await Docker("port", container, "5432")).Split(':')[^1]);
     }
 
@@ -45,7 +47,7 @@ public sealed class Postgres : IAsyncLifetime
         return output.Trim();
     }
 
-    public async Task<TestService> CreateAsync()
+    public async Task<TestService> CreateAsync(bool demo = false)
     {
         var settings = new NpgsqlConnectionStringBuilder
         {
@@ -70,7 +72,7 @@ public sealed class Postgres : IAsyncLifetime
             }
         }
         settings.Database = name;
-        var service = new TestService(settings);
+        var service = new TestService(settings) { DemoEnabled = demo };
         await service.StartAsync();
         return service;
     }
@@ -84,13 +86,14 @@ public sealed class TestService(NpgsqlConnectionStringBuilder settings) : IAsync
     public HttpClient Client { get; private set; } = null!;
     public NpgsqlDataSource Source { get; } = NpgsqlDataSource.Create(settings.ConnectionString);
     public IServiceProvider Services => app.Services;
+    public bool DemoEnabled { get; set; }
 
     public async Task StartAsync()
     {
         app = ApiHost.Build([
             $"--PGHOST={settings.Host}", $"--PGPORT={settings.Port}", $"--PGDATABASE={settings.Database}",
             $"--PGUSER={settings.Username}", $"--PGPASSWORD={settings.Password}", $"--HIGHLAND_API_KEY={secret}",
-            $"--HIGHLAND_MATEO_KEY={leadSecret}"
+            $"--HIGHLAND_MATEO_KEY={leadSecret}", $"--HIGHLAND_REVIEW_SANDBOX={DemoEnabled}"
         ]);
         app.Urls.Clear();
         app.Urls.Add("http://127.0.0.1:0");

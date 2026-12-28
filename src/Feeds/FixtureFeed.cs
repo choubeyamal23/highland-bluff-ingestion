@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using System.Text.Json;
 using Highland.Domain;
 using static Highland.Feeds.HighlandExport;
@@ -6,9 +7,12 @@ namespace Highland.Feeds;
 
 public sealed record Evidence(string Feed, int Page, int Row, string MemberId, string Hash, string Body);
 public sealed record Rejection(string Feed, int Page, int Row, string? MemberId, string Reason, byte[] Payload);
-public sealed record Snapshot(DateOnly Date, int Pages, List<Evidence> Facts, List<Rejection> Rejections)
+public sealed record Snapshot(DateOnly Date, int Pages, List<Evidence> Facts, List<Rejection> Rejections,
+    string? BundleDigest = null)
 {
     public bool Incomplete => Rejections.Any(r => r.Row == 0);
+    // Only the byte-exact public export is eligible for unauthenticated sandbox provisioning.
+    public bool PublicFixture => BundleDigest == "2F2C4D97E0548D2A63BB471975B0AF53B7B87FBB5123E3DFBEA258E63987A3A4";
 }
 
 public sealed class FixtureFeed(string directory)
@@ -24,16 +28,23 @@ public sealed class FixtureFeed(string directory)
         var feed = Metadata;
         var page = 0;
         byte[] bytes = [];
+        using var digest = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        async Task<byte[]> ReadFileAsync(string name)
+        {
+            var content = await File.ReadAllBytesAsync(Path.Combine(directory, name), ct);
+            digest.AppendData(content);
+            return content;
+        }
         try
         {
-            bytes = await File.ReadAllBytesAsync(Path.Combine(directory, "metadata.json"), ct);
+            bytes = await ReadFileAsync("metadata.json");
             using var dictionary = Parse(bytes);
             CheckDictionary(dictionary.RootElement);
             feed = Members;
             for (page = 1; page <= pages; page++)
             {
                 bytes = [];
-                bytes = await File.ReadAllBytesAsync(Path.Combine(directory, $"members_page_{page}.json"), ct);
+                bytes = await ReadFileAsync($"members_page_{page}.json");
                 using var document = Parse(bytes);
                 var root = document.RootElement;
                 var data = Data(root);
@@ -53,7 +64,7 @@ public sealed class FixtureFeed(string directory)
             feed = Claims;
             page = 1;
             bytes = [];
-            bytes = await File.ReadAllBytesAsync(Path.Combine(directory, "recent_claims.json"), ct);
+            bytes = await ReadFileAsync("recent_claims.json");
             using var claims = Parse(bytes);
             ReadRows(Data(claims.RootElement), page, feed, snapshot, facts, rejections);
         }
@@ -67,7 +78,7 @@ public sealed class FixtureFeed(string directory)
             };
             rejections.Add(new(feed, page, 0, null, reason, bytes));
         }
-        return new(snapshot, pages, facts, rejections);
+        return new(snapshot, pages, facts, rejections, Convert.ToHexString(digest.GetHashAndReset()));
     }
 
     private static JsonDocument Parse(byte[] bytes) =>

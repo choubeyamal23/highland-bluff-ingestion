@@ -11,6 +11,13 @@ public sealed class ServiceMetrics
 {
     private readonly ConcurrentDictionary<(string Tenant, string Operation), Timings> timings = new();
 
+    public void Forget(List<string> expired)
+    {
+        foreach (var key in timings.Keys)
+            if (expired.Contains(key.Tenant))
+                timings.TryRemove(key, out _);
+    }
+
     public void Record(HttpContext context, long started)
     {
         if (context.Items[typeof(Caller)] is not Caller caller)

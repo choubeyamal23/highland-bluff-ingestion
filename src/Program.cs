@@ -39,6 +39,8 @@ public static class ApiHost
         builder.Services.AddSingleton<Projection>();
         builder.Services.AddSingleton<Ingestion>();
         builder.Services.AddSingleton<ServiceMetrics>();
+        builder.Services.AddSingleton<ReviewSandboxes>();
+        builder.Services.AddHostedService(sp => sp.GetRequiredService<ReviewSandboxes>());
         builder.Services.AddRateLimiter(options =>
         {
             options.OnRejected = (context, _) =>
@@ -52,19 +54,29 @@ public static class ApiHost
                 o.Window = TimeSpan.FromSeconds(10);
                 o.PermitLimit = 10;
             });
+            options.AddFixedWindowLimiter("demo", o =>
+            {
+                o.Window = TimeSpan.FromSeconds(10);
+                o.PermitLimit = 10;
+            });
         });
 
         var app = builder.Build();
         app.UseRouting();
         app.UseRateLimiter();
         app.Use(ProtectRequest);
-        app.MapGet("/", () => Results.Ok(new
+        app.MapGet("/", (Access auth) => Results.Ok(new
         {
             service = "Highland Bluff member service",
             health = "GET /health",
             readiness = "GET /ready",
-            authentication = "POST /auth/token with Authorization: Bearer <reviewer key>. Use the returned access_token as Bearer for 15 minutes.",
-            start = "POST /ingest with {} to load the bundled synthetic export. GET /admin/status for run history and counts.",
+            documentation = "https://github.com/choubeyamal23/highland-bluff-ingestion#reviewer-quick-start",
+            sandbox_enabled = auth.DemoEnabled,
+            authentication = auth.DemoEnabled
+                ? "POST /demo/session without credentials for a NEW isolated 15-minute synthetic sandbox. Use access_token as Bearer. No private key needed."
+                : "Operator: POST /auth/token with Authorization: Bearer <operator key>. Use access_token as Bearer for 15 minutes.",
+            reviewer_powershell = auth.DemoEnabled ? DemoCommands : null,
+            start = "POST /ingest with {} twice to check replay. GET /admin/status for run history and counts.",
             operations = "POST /admin/reviews with {}, POST /admin/provenance with member_id, GET /admin/audit and /admin/quarantine.",
             worklist = "GET /managers, then POST /worklist with optional care_manager, language, limit (1-50), after (previous next).",
             members = "POST /members/lookup with member_id, /members/search with term, /precontact with member_id before any phone outreach. Synthetic data: never call.",
@@ -77,6 +89,8 @@ public static class ApiHost
                 ? Results.Ok(new { status = "ready" }) : Results.StatusCode(503)).AllowAnonymous();
         app.MapPost("/auth/token", (Access auth, HttpRequest request, CancellationToken ct) =>
             auth.ExchangeAsync(request, ct)).AllowAnonymous().RequireRateLimiting("exchange");
+        app.MapPost("/demo/session", (ReviewSandboxes demos, HttpContext context, CancellationToken ct) =>
+            demos.CreateAsync(context, ct)).AllowAnonymous().RequireRateLimiting("demo");
         app.MapGet("/session", (HttpContext context) => context.Caller());
         app.MapMembers();
         app.MapOutcomes();
@@ -89,6 +103,25 @@ public static class ApiHost
     }
 
     public static Caller Caller(this HttpContext context) => (Caller)context.Items[typeof(Caller)]!;
+
+    private static readonly string[] DemoCommands =
+    [
+        "$base='https://highland-api-production.up.railway.app'",
+        "Invoke-RestMethod \"$base/health\"; Invoke-RestMethod \"$base/ready\"",
+        "$auth=Invoke-RestMethod -Method Post -Uri \"$base/demo/session\"",
+        "$h=@{Authorization=\"Bearer $($auth.access_token)\"}",
+        "function Send-Json($path,$body) { Invoke-RestMethod -Method Post -Uri \"$base$path\" -Headers $h -ContentType 'application/json' -Body ($body | ConvertTo-Json -Depth 6) }",
+        "$run=Send-Json '/ingest' @{}; $replay=Send-Json '/ingest' @{}; $replay.duplicates",
+        "$first=(Send-Json '/worklist' @{limit=50}).items[0]",
+        "$team=Send-Json '/worklist' @{care_manager=$first.care_manager}",
+        "$lookup=Send-Json '/members/lookup' @{member_id=$first.member_id}",
+        "$search=Send-Json '/members/search' @{term=$first.member_id}",
+        "$check=Send-Json '/precontact' @{member_id=$first.member_id;version_id=$first.version_id}",
+        "$event=@{member_id=$first.member_id;idempotency_key=[guid]::NewGuid();outcome='no_answer';occurred_at=[DateTimeOffset]::UtcNow.ToString('o')}",
+        "$saved=Send-Json '/outcomes' $event; $retry=Send-Json '/outcomes' $event",
+        "$history=Send-Json '/outcomes/history' @{member_id=$first.member_id}",
+        "(Invoke-RestMethod -Uri \"$base/admin/status\" -Headers $h).counts"
+    ];
 
     private static async Task ProtectRequest(HttpContext context, RequestDelegate next)
     {

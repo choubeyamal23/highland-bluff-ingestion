@@ -28,5 +28,6 @@ services:
       PGPASSWORD: ${PGPASSWORD:?Set a private local PGPASSWORD}
       HIGHLAND_API_KEY: ${HIGHLAND_API_KEY:?Set a private local HIGHLAND_API_KEY}
       HIGHLAND_MATEO_KEY: ${HIGHLAND_MATEO_KEY:-}
+      HIGHLAND_REVIEW_SANDBOX: ${HIGHLAND_REVIEW_SANDBOX:-false}
 volumes:
   records:

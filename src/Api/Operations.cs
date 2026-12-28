@@ -26,6 +26,7 @@ public static class Operations
         var status = report.Status switch
         {
             "completed" => 200,
+            "rejected" when report.Error == "demo_fixtures_unavailable" => 503,
             "rejected" => report.Error == "invalid_page" ? 400 : 409,
             _ => 422
         };
