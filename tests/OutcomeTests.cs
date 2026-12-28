@@ -101,4 +101,51 @@ public sealed partial class ServiceTests
         var history = await PostAsync(app.Client, "/outcomes/history", new { request.member_id });
         Assert.Equal(1, history.GetProperty("items").GetArrayLength());
     }
+
+    [Fact]
+    public async Task Shared_phone_wrong_number_then_opt_out_and_replay_leave_the_other_person_unchanged()
+    {
+        await using var app = await pg.CreateAsync();
+        await app.AuthorizeAsync();
+        var a = Original with { EffectiveAt = At.AddYears(-10) };
+        var b = a with { MemberId = "TEST-B", BirthYear = 1972 };
+        await SeedAsync(app, a, b);
+        var other = new { member_id = b.MemberId };
+        var version = (await PostAsync(app.Client, "/members/lookup", other)).GetProperty("version_id").GetGuid();
+        async Task AssertOtherUnchanged()
+        {
+            var check = await PostAsync(app.Client, "/precontact", other);
+            Assert.True(check.GetProperty("allowed").GetBoolean());
+            Assert.Equal(version, check.GetProperty("version_id").GetGuid());
+            var history = await PostAsync(app.Client, "/outcomes/history", other);
+            Assert.Equal(0, history.GetProperty("items").GetArrayLength());
+        }
+        await AssertOtherUnchanged();
+        var now = DateTimeOffset.UtcNow;
+        foreach (var outcome in new[] { "wrong_number", "opt_out" })
+        {
+            var request = new
+            {
+                member_id = a.MemberId, idempotency_key = Guid.NewGuid(), outcome,
+                occurred_at = outcome == "wrong_number" ? now.AddMinutes(-1) : now
+            };
+            var saved = await PostAsync(app.Client, "/outcomes", request);
+            var retry = await PostAsync(app.Client, "/outcomes", request with { member_id = $" {a.MemberId.ToLowerInvariant()} " });
+            Assert.Equal("replayed", retry.GetProperty("status").GetString());
+            Assert.Equal(saved.GetProperty("entry_id").GetGuid(), retry.GetProperty("entry_id").GetGuid());
+            var check = await PostAsync(app.Client, "/precontact", new { request.member_id });
+            Assert.Equal(outcome == "wrong_number" ? "wrong_number" : "revoked", check.GetProperty("reason").GetString());
+            Assert.Equal(JsonValueKind.Null, check.GetProperty("phone").ValueKind);
+            var expected = outcome == "wrong_number" ? new[] { a.MemberId, b.MemberId } : [b.MemberId];
+            Assert.Equal(expected, (await WorklistAsync(app.Client)).Select(Id));
+            await AssertOtherUnchanged();
+        }
+        var before = await BusinessDigestAsync(app);
+        Assert.Equal(0, (await SeedAsync(app, a, b)).Changed);
+        Assert.Equal(before, await BusinessDigestAsync(app));
+        Assert.Equal(b.MemberId, Id(Assert.Single(await WorklistAsync(app.Client))));
+        await AssertOtherUnchanged();
+        var own = await PostAsync(app.Client, "/outcomes/history", new { member_id = a.MemberId });
+        Assert.Equal(2, own.GetProperty("items").GetArrayLength());
+    }
 }
