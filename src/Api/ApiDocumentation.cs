@@ -63,7 +63,7 @@ public static class ApiDocumentation
         "session" => new("1. Start here", "Check your current scope", "Server-selected tenant and actor."),
         "ingest" => new("2. Import", "Load Corvana v1 and v2, or replay one export",
             "Run ID, per-version member rows and new facts, claims, duplicates, rejections and changed records.", "{}",
-            "Use {} twice in a demo: overlap replay returns 128 duplicates and zero changes. Select version v1, v2 or both. Page replay applies to v1 after a complete import. Disabling v1 affects operators only; metadata and claims remain enabled."),
+            "Use {} twice in a demo: overlap replay returns 128 duplicates and zero changes. Select version v1, v2 or both. Page replay applies to v1 after a complete import. Operator v1 retirement and pause are shown at GET /. After retirement, {} reads v2 plus metadata and claims; pause rejects new operator imports only."),
         "admin/status" => new("2. Import", "Inspect counts, run history and last error",
             "Counts, latest 20 runs, historical error, unresolved quarantine and reviews."),
         "worklist" => new("3. Members and outreach", "Get a ranked worklist",

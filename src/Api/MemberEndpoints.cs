@@ -80,7 +80,7 @@ public static class MemberEndpoints
         if (row is null)
             return Results.NotFound();
         var now = DateTimeOffset.UtcNow;
-        var reason = row.State.PhoneBlock(now, policy);
+        var reason = row.Card.PhoneBlock(now, policy);
         if (request.VersionId.HasValue && request.VersionId != row.VersionId)
             reason ??= "stale_version";
         return Results.Ok(new
@@ -123,7 +123,7 @@ public static class MemberEndpoints
         public DateTimeOffset? LastContactAt => row.State.LastContact?.At;
         public Disposition? LastContactOutcome => row.State.LastContact?.Outcome;
         public bool Listed => row.State.Listed;
-        public string? PhoneBlock => row.State.PhoneBlock(now, policy);
+        public string? PhoneBlock => row.PhoneBlock(now, policy);
         public string[] Holds => row.State.Holds;
         public string[] ReviewReasons => row.State.ReviewReasons;
     }

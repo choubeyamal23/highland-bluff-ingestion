@@ -155,12 +155,14 @@ public sealed class Ingestion(Database database, Projection projection, SafetyEv
             WHERE q.tenant = @tenant AND q.recovered_at IS NULL AND NOT q.legacy_review_required
                 AND failed.tenant = q.tenant AND failed.run_id = q.run_id
                 AND CASE WHEN q.feed = 'members_v2' THEN @includes_v2
+                    WHEN q.feed = 'metadata' AND failed.export_mode = 'v2' THEN @includes_v2
                     WHEN q.feed = 'claims' AND NOT @includes_v1 THEN true
                     ELSE @includes_v1 AND @date >= coalesce(failed.snapshot_date,
                         (SELECT max(snapshot_date) FROM ingest_runs WHERE tenant = @tenant)) END
                 AND CASE WHEN q.position = 0 THEN
                     q.feed = 'claims' OR (SELECT bool_and(explicit_safety) FROM corrected
-                        WHERE feed = CASE WHEN q.feed = 'metadata' THEN 'members' ELSE q.feed END)
+                        WHERE feed = CASE WHEN q.feed = 'metadata' AND failed.export_mode = 'v2' THEN 'members_v2'
+                            WHEN q.feed = 'metadata' THEN 'members' ELSE q.feed END)
                 ELSE EXISTS (
                     SELECT 1 FROM corrected ok WHERE ok.feed = q.feed
                         AND (ok.feed = 'claims' OR ok.explicit_safety)

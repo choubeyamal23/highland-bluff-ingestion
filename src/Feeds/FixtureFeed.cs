@@ -20,7 +20,10 @@ public sealed record Rejection(string Feed, int Page, int Row, string? MemberId,
 public sealed record Snapshot(DateOnly Date, int Pages, List<Evidence> Facts, List<Rejection> Rejections,
     string? BundleDigest = null, ExportMode Mode = ExportMode.V1)
 {
-    public bool Incomplete => Rejections.Any(r => r.Row == 0);
+    public bool Incomplete => Rejections.Any(r => BlocksPublication(r, Mode));
+    // The shared v1 dictionary is advisory for v2's independently versioned envelope.
+    internal static bool BlocksPublication(Rejection issue, ExportMode mode) =>
+        issue.Row == 0 && !(mode == ExportMode.V2 && issue.Feed == Metadata);
     public bool PublicFixture => !Incomplete && BundleDigest == (Mode switch
     {
         ExportMode.V1 => "2F2C4D97E0548D2A63BB471975B0AF53B7B87FBB5123E3DFBEA258E63987A3A4",
@@ -67,7 +70,7 @@ public sealed class FixtureFeed(IExportTransport transport)
         await ReadChainAsync(Metadata);
         if (mode != ExportMode.V1)
             await ReadChainAsync(MembersV2);
-        if (!rejections.Any(r => r.Row == 0))
+        if (!rejections.Any(r => Snapshot.BlocksPublication(r, mode)))
             await ReadChainAsync(Claims);
         var bundle = transport is FileExportTransport ? Convert.ToHexString(digest.GetHashAndReset()) : null;
         return new(snapshot, pages, facts, rejections, bundle, mode);

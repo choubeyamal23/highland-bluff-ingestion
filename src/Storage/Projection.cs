@@ -146,7 +146,9 @@ public sealed class Projection(Policy policy)
         data.Confirmations.UnionWith(await session.QueryAsync(
             "SELECT basis FROM safety_confirmations WHERE tenant = @tenant", r => r.GetString(0), ct));
         var problems = await session.QueryAsync("""
-            SELECT DISTINCT feed, source_id FROM quarantine WHERE tenant = @tenant AND recovered_at IS NULL
+            SELECT DISTINCT feed, source_id FROM quarantine q JOIN ingest_runs i USING (tenant, run_id)
+            WHERE q.tenant = @tenant AND recovered_at IS NULL
+                AND (source_id IS NOT NULL OR i.export_mode = 'v1' OR feed = 'claims')
             """, r => (Feed: r.GetString(0), Alias: r.IsDBNull(1) ? null : r.GetString(1)), ct);
         foreach (var problem in problems)
         {

@@ -4,16 +4,28 @@ using Npgsql;
 
 namespace Highland.Storage;
 
-public sealed record CurrentMember(MemberState State, Guid VersionId, string? Manager, bool RoutingConflict)
+public sealed record CurrentMember(MemberState State, Guid VersionId, string? Manager, bool RoutingConflict, bool UnverifiedFeed)
 {
-    public CurrentCard Card => new(State.Card, VersionId, Manager, RoutingConflict);
+    public CurrentCard Card => new(State.Card, VersionId, Manager, RoutingConflict, UnverifiedFeed);
 }
-public sealed record CurrentCard(MemberCard State, Guid VersionId, string? Manager, bool RoutingConflict);
+public sealed record CurrentCard(MemberCard State, Guid VersionId, string? Manager, bool RoutingConflict, bool UnverifiedFeed)
+{
+    public string? PhoneBlock(DateTimeOffset now, Policy policy) =>
+        State.PhoneBlock(now, policy) ?? (UnverifiedFeed ? "feed_unverified" : null);
+}
 
 public static class MemberQueries
 {
-    private const string Select = """
-        SELECT v.body::text, m.version_id, m.manager, m.routing_conflict
+    // A failed v2 page has no trustworthy member scope. Preserve the last list for review,
+    // but check the feed gate in the same database snapshot as each contact decision.
+    private const string Unverified = """
+        EXISTS (SELECT FROM quarantine q JOIN ingest_runs i USING (tenant, run_id)
+            WHERE q.tenant = @tenant AND q.recovered_at IS NULL AND q.source_id IS NULL
+                AND i.export_mode <> 'v1' AND q.feed <> 'claims'
+                AND NOT (i.export_mode = 'v2' AND q.feed = 'metadata'))
+        """;
+    private const string Select = $"""
+        SELECT v.body::text, m.version_id, m.manager, m.routing_conflict, {Unverified}
         FROM routed_members m JOIN member_versions v ON v.tenant = m.tenant AND v.version_id = m.version_id
         WHERE m.tenant = @tenant AND m.measure_year = @year
 
@@ -21,7 +33,7 @@ public static class MemberQueries
 
     private static CurrentMember Read(NpgsqlDataReader row) =>
         new(JsonSerializer.Deserialize<MemberState>(row.GetString(0))!, row.GetGuid(1),
-            row.IsDBNull(2) ? null : row.GetString(2), row.GetBoolean(3));
+            row.IsDBNull(2) ? null : row.GetString(2), row.GetBoolean(3), row.GetBoolean(4));
 
     public static async Task<CurrentMember?> FindAsync(TenantSession session, string id, CancellationToken ct)
     {
@@ -82,12 +94,12 @@ public static class MemberQueries
                 CASE WHEN worklist_json IS NULL THEN (
                     SELECT body::text FROM member_versions v
                     WHERE v.tenant = @tenant AND v.version_id = candidates.version_id
-                ) END AS legacy_body
+                ) END AS legacy_body, {Unverified}
             FROM candidates
             ORDER BY priority, member_id LIMIT @take
             """, r => new CurrentCard(r.IsDBNull(0) ? JsonSerializer.Deserialize<MemberState>(r.GetString(4))!.Card
                 : JsonSerializer.Deserialize<MemberCard>(r.GetString(0))!, r.GetGuid(1),
-                r.IsDBNull(2) ? null : r.GetString(2), r.GetBoolean(3)),
+                r.IsDBNull(2) ? null : r.GetString(2), r.GetBoolean(3), r.GetBoolean(5)),
             ct, ("manager", manager), ("language", language), ("after", after), ("score", score), ("take", take));
     }
 }
