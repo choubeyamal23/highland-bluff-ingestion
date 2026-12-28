@@ -43,6 +43,9 @@ public sealed class Ingestion(Database database, Projection projection)
         // Never publish a partial chain of member pages. A claims outage must not hide new revocations.
         var incoming = incompleteMembers ? [] : rows;
         var added = await InsertFactsAsync(session, run, incoming, ct);
+        var restrictions = SafetyEvidence.Extract(batch, incompleteMembers).ToArray();
+        if (restrictions.Length > 0)
+            await InsertFactsAsync(session, run, restrictions, ct);
         if (page is null && issues.Length == 0)
             await RecoverAsync(session, batch.Date, incoming, ct);
         foreach (var issue in issues)

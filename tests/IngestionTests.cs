@@ -70,6 +70,63 @@ public sealed partial class ServiceTests
     }
 
     [Fact]
+    public async Task A_restriction_survives_a_broken_later_page_then_omission_and_reinstatement()
+    {
+        await CheckRetainedSafetyAsync(invalidRow: false, deceased: false);
+        await CheckRetainedSafetyAsync(invalidRow: false, deceased: true);
+    }
+
+    [Fact]
+    public async Task An_unrelated_row_error_cannot_discard_revocation_or_death()
+    {
+        await CheckRetainedSafetyAsync(invalidRow: true, deceased: false);
+        await CheckRetainedSafetyAsync(invalidRow: true, deceased: true);
+    }
+
+    private async Task CheckRetainedSafetyAsync(bool invalidRow, bool deceased)
+    {
+        await using var app = await pg.CreateAsync();
+        await app.AuthorizeAsync();
+        var ingestion = app.Services.GetRequiredService<Ingestion>();
+        var actor = new Caller(Access.Tenant, "practice");
+        var a = MergeTests.Original;
+        var b = a with { MemberId = "TEST-B", BirthYear = 1973 };
+        await SeedAsync(app, a, b);
+        var restricted = a with
+        {
+            Snapshot = a.Snapshot.AddDays(1), EffectiveAt = a.EffectiveAt.AddDays(1),
+            Consent = deceased ? Consent.Granted : Consent.Revoked,
+            Enrollment = deceased ? Enrollment.Deceased : Enrollment.Active,
+            CareManager = "not-publishable"
+        };
+        var failure = invalidRow ? SnapshotOf(b) : SnapshotOf(restricted, b with { MemberId = "TEMP" });
+        failure = failure with { Date = restricted.Snapshot };
+        failure.Rejections.Add(invalidRow
+            ? new(HighlandExport.Members, 1, 2, a.MemberId, "invalid_birth_year", JsonSerializer.SerializeToUtf8Bytes(new
+            {
+                mbr_id = " test-a ", birth_year = "bad", outreach_consent = deceased ? "granted" : "revoked",
+                enrollment_status = deceased ? "deceased" : "active"
+            }))
+            : new(HighlandExport.Members, 2, 0, null, "page_discontinuity", []));
+        await ingestion.ImportAsync(actor, failure, null, default);
+        Assert.Equal(0, (await ingestion.ImportAsync(actor, failure, null, default)).Changed);
+        var later = a with { Snapshot = a.Snapshot.AddDays(2), EffectiveAt = a.EffectiveAt.AddDays(2) };
+        await ingestion.ImportAsync(actor, SnapshotOf(b) with { Date = later.Snapshot }, null, default);
+        var lookup = new { member_id = a.MemberId };
+        var row = await PostAsync(app.Client, "/members/lookup", lookup);
+        Assert.Equal("team-a", row.GetProperty("care_manager").GetString());
+        Assert.Equal(deceased ? "deceased" : "revoked",
+            row.GetProperty(deceased ? "enrollment_status" : "outreach_consent").GetString());
+        Assert.Equal(b.MemberId, Id(Assert.Single(await WorklistAsync(app.Client))));
+        Assert.False((await PostAsync(app.Client, "/precontact", lookup)).GetProperty("allowed").GetBoolean());
+        await ingestion.ImportAsync(actor, SnapshotOf(later, b) with { Date = later.Snapshot }, null, default);
+        var after = await PostAsync(app.Client, "/precontact", lookup);
+        Assert.False(after.GetProperty("allowed").GetBoolean());
+        Assert.Equal("safety_hold", after.GetProperty("reason").GetString());
+        Assert.Equal(b.MemberId, Id(Assert.Single(await WorklistAsync(app.Client))));
+    }
+
+    [Fact]
     public async Task An_old_full_snapshot_or_a_newer_null_does_not_release_a_newer_safety_rejection()
     {
         await using var app = await pg.CreateAsync();
@@ -81,7 +138,8 @@ public sealed partial class ServiceTests
         var date = original.Snapshot.AddDays(1);
         await ingestion.ImportAsync(actor, before, null, default);
         var rejected = new Snapshot(date, 1, [],
-            [new(HighlandExport.Members, 1, 1, original.MemberId, "invalid_consent", [1])]);
+            [new(HighlandExport.Members, 1, 1, original.MemberId, "invalid_consent",
+                JsonSerializer.SerializeToUtf8Bytes(new { mbr_id = original.MemberId, outreach_consent = "invalid" }))]);
         await ingestion.ImportAsync(actor, rejected, null, default);
         Assert.Empty(await WorklistAsync(app.Client));
         await ingestion.ImportAsync(actor, before, null, default);
@@ -141,7 +199,8 @@ public sealed partial class ServiceTests
         var healthy = SnapshotOf(a, b);
         await ingestion.ImportAsync(actor, healthy, null, default);
         var partial = SnapshotOf(b);
-        partial.Rejections.Add(new(HighlandExport.Members, 1, 1, a.MemberId, "invalid_consent", [1, 2]));
+        partial.Rejections.Add(new(HighlandExport.Members, 1, 1, a.MemberId, "invalid_consent",
+            JsonSerializer.SerializeToUtf8Bytes(new { mbr_id = a.MemberId, outreach_consent = "invalid" })));
         var result = await ingestion.ImportAsync(actor, partial, null, default);
         Assert.Equal("partial", result.Status);
         Assert.Equal(1, result.Changed);

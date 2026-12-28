@@ -89,6 +89,34 @@ public sealed partial class ServiceTests
     }
 
     [Fact]
+    public async Task A_new_match_to_an_approved_revoked_pair_cannot_bypass_review()
+    {
+        await using var app = await pg.CreateAsync();
+        await app.AuthorizeAsync();
+        await SeedAsync(app, Original with { Consent = Consent.Revoked }, Original with { MemberId = "TEST-B" });
+        var pair = await PostAsync(app.Client, "/members/lookup", new { member_id = "TEST-A" });
+        var version = pair.GetProperty("version_id");
+        await PostAsync(app.Client, "/admin/identity", new
+        {
+            member_id = "TEST-A", other_id = "TEST-B", version_id = version, other_version_id = version, decision = "link"
+        });
+        await SeedAsync(app, Original with { MemberId = "TEST-C" }, Original with { MemberId = "TEST-D", BirthYear = 1973 });
+        var newMatch = await PostAsync(app.Client, "/members/lookup", new { member_id = "TEST-C" });
+        Assert.Contains("ambiguous_identity", newMatch.GetProperty("holds").EnumerateArray().Select(v => v.GetString()));
+        var linked = await PostAsync(app.Client, "/members/lookup", new { member_id = "TEST-B" });
+        Assert.Equal(2, linked.GetProperty("aliases").GetArrayLength());
+        Assert.Equal("TEST-D", Id(Assert.Single(await WorklistAsync(app.Client))));
+        var check = await PostAsync(app.Client, "/precontact", new { member_id = "TEST-C" });
+        Assert.False(check.GetProperty("allowed").GetBoolean());
+        await PostAsync(app.Client, "/admin/identity", new
+        {
+            member_id = "TEST-A", other_id = "TEST-C", version_id = linked.GetProperty("version_id"),
+            other_version_id = newMatch.GetProperty("version_id"), decision = "separate"
+        });
+        Assert.Equal(["TEST-C", "TEST-D"], (await WorklistAsync(app.Client)).Select(Id));
+    }
+
+    [Fact]
     public async Task Practice_staff_can_disambiguate_candidates_but_not_force_an_unrelated_pair()
     {
         await using var app = await pg.CreateAsync();
@@ -109,8 +137,15 @@ public sealed partial class ServiceTests
             action with { other_id = "TEST-D", other_version_id = unrelated.GetProperty("version_id") });
         Assert.Equal(HttpStatusCode.Conflict, invalid.StatusCode);
         await PostAsync(app.Client, "/admin/identity", action);
-        Assert.Equal(3, (await WorklistAsync(app.Client)).Count);
+        Assert.Single(await WorklistAsync(app.Client));
         var merged = await PostAsync(app.Client, "/members/lookup", new { action.member_id });
         Assert.Equal(2, merged.GetProperty("aliases").GetArrayLength());
+        var remaining = await PostAsync(app.Client, "/members/lookup", new { member_id = Id(items[2]) });
+        await PostAsync(app.Client, "/admin/identity", new
+        {
+            action.member_id, other_id = Id(remaining), version_id = merged.GetProperty("version_id"),
+            other_version_id = remaining.GetProperty("version_id"), decision = "separate"
+        });
+        Assert.Equal(3, (await WorklistAsync(app.Client)).Count);
     }
 }

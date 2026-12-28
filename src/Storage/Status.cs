@@ -25,6 +25,7 @@ public static class Status
             ), source AS (
                 SELECT count(DISTINCT source_id) FILTER (WHERE feed = 'members') AS source_ids,
                     count(*) FILTER (WHERE feed = 'members') AS member_facts,
+                    count(*) FILTER (WHERE feed = 'safety') AS retained_restrictions,
                     count(*) FILTER (WHERE feed = 'claims') AS claim_facts,
                     count(*) FILTER (WHERE feed = 'claims' AND NOT EXISTS (
                         SELECT 1 FROM aliases a WHERE a.tenant = e.tenant AND a.measure_year = @year

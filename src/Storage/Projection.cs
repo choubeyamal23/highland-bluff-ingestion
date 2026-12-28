@@ -102,11 +102,13 @@ public sealed class Projection(Policy policy)
     {
         var data = new RecordSet();
         var facts = await session.QueryAsync("""
-            SELECT feed, body::text FROM evidence WHERE tenant = @tenant
+            SELECT e.feed, e.body::text FROM evidence e WHERE e.tenant = @tenant
+                AND (e.feed <> 'safety' OR EXISTS (
+                    SELECT FROM evidence f WHERE f.tenant = e.tenant AND f.feed = 'members' AND f.source_id = e.source_id))
             """, r => (Feed: r.GetString(0), Json: r.GetString(1)), ct);
         foreach (var fact in facts)
         {
-            if (fact.Feed == HighlandExport.Members)
+            if (fact.Feed is HighlandExport.Members or "safety")
                 data.Members.Add(JsonSerializer.Deserialize<MemberFact>(fact.Json)!);
             else
                 data.Claims.Add(JsonSerializer.Deserialize<ClaimFact>(fact.Json)!);

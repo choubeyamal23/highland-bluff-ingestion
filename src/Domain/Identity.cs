@@ -26,28 +26,32 @@ public static class Identity
             }
 
             var selected = new HashSet<string>(StringComparer.Ordinal);
+            var groups = new List<string[]>();
             foreach (var pair in decisions.Where(d => d.Value).Select(d => d.Key))
             {
                 if (!ids.Contains(pair.Left) || !ids.Contains(pair.Right) || !Compatible(pair.Left, pair.Right))
                     continue;
                 if (!selected.Add(pair.Left) || !selected.Add(pair.Right))
                     throw new InvalidOperationException("overlapping_identity_decisions");
-                yield return new([pair.Left, pair.Right], []);
+                groups.Add([pair.Left, pair.Right]);
             }
 
-            var remaining = ids.Where(id => !selected.Contains(id)).ToArray();
-            var candidates = remaining.ToDictionary(id => id, id => remaining.Where(other => id != other
-                && (!decisions.TryGetValue(Pair.Of(id, other), out var linked) || linked)).ToArray());
-            foreach (var id in remaining)
+            // An approved link is one candidate, not evidence that every other match is unrelated.
+            groups.AddRange(ids.Where(id => !selected.Contains(id)).Select(id => new[] { id }));
+            var candidates = groups.ToDictionary(group => group, group => groups.Where(other => group != other
+                && !group.Any(a => other.Any(b => decisions.TryGetValue(Pair.Of(a, b), out var linked) && !linked)))
+                .ToArray());
+            foreach (var group in groups)
             {
-                var matches = candidates[id];
-                if (matches.Length == 1 && candidates[matches[0]].Length == 1 && Compatible(id, matches[0]))
+                var matches = candidates[group];
+                if (group.Length == 1 && matches is [[var match]] && candidates[matches[0]].Length == 1
+                    && Compatible(group[0], match))
                 {
-                    if (string.CompareOrdinal(id, matches[0]) < 0)
-                        yield return new([id, matches[0]], []);
+                    if (string.CompareOrdinal(group[0], match) < 0)
+                        yield return new([group[0], match], []);
                 }
                 else
-                    yield return new([id], matches);
+                    yield return new(group, matches.SelectMany(m => m).Order(StringComparer.Ordinal).ToArray());
             }
         }
 
