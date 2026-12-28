@@ -65,6 +65,7 @@ public static class ApiHost
             start = "POST /ingest with {} to load the bundled synthetic export. GET /admin/status for run history and counts.",
             worklist = "GET /managers, then POST /worklist with optional care_manager, language, limit (1-50), after (previous next).",
             members = "POST /members/lookup with member_id, /members/search with term, /precontact with member_id before any phone outreach. Synthetic data: never call.",
+            outcomes = "POST /outcomes with member_id, idempotency_key (UUID), outcome and occurred_at (ISO with offset); POST /outcomes/history with member_id.",
             privacy = "Use JSON request bodies, never URL parameters."
         })).AllowAnonymous();
         app.MapGet("/health", () => Results.Ok(new { status = "alive" })).AllowAnonymous();
@@ -75,6 +76,7 @@ public static class ApiHost
             auth.ExchangeAsync(request, ct)).AllowAnonymous().RequireRateLimiting("exchange");
         app.MapGet("/session", (HttpContext context) => context.Caller());
         app.MapMembers();
+        app.MapOutcomes();
         app.MapPost("/ingest", async (IngestRequest? request, HttpContext context, FixtureFeed feed,
             Ingestion ingestion, CancellationToken ct) =>
         {
