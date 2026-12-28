@@ -9,7 +9,11 @@ ASP.NET Core 10 and PostgreSQL. One seeded Highland Bluff Health Partners ACO te
 
 ## Corvana change note
 
-Atomic upserts by normalized Corvana ID updated four records and added one. Compare v2 source time with v1 snapshot midnight UTC per field; restrictive ties win, then stable content order. Contact events use their own UTC clock. Explicit closures count; qualifying claims win same-day service-date ties. Later opens can reopen. We disabled v1 member reads, retained metadata and claims, and deferred deletion because v2 is partial. To prevent unauthorized outreach, either version's opt-out or death blocks contact. Quarantine invalid consent. Keep PHI out of logs and URLs. For safety leaks, lookup 5xx or unexpected empty lists near 06:00 Pacific, pause imports, preserve outcomes and opt-outs, and alert Colleen and platform on-call; involve Mateo for consent.
+Mapped nested v2 profiles and consent. Atomic upserts by normalized Corvana ID updated four records, added one; replay changed nothing. Newest field wins (v1 snapshot versus source_updated_at); ties favor safety, then stable hashes. Explicit closures count. Qualifying claims beat same-day openings by service date; later openings can reopen gaps.
+
+Deferred deletion because v2 is partial. Opt-outs and deaths always block outreach. Quarantine invalid consent; exclude PHI from logs and URLs.
+
+On unsafe outreach, failed lookups or empty 6am Pacific worklists, pause imports. Preserve lists, restrictions and outcomes. Alert Colleen and on-call; include Mateo for consent. Unknown scope pauses all outreach. Without replay, Colleen and Mateo jointly approve release after reconciling page counts and consent differences.
 
 ## Reviewer quick start
 
@@ -86,6 +90,8 @@ The [vendor cutoff](fixtures/corvana_v2_changelog.md) is **2026-12-28 00:00 UTC*
 
 **Safety gates:** startup rechecks tenants with legacy approvals before readiness. A misrouted export is rejected but independently recognizable stops survive. Both versions require explicit consent. During an import or after a projection rollback, committed lists remain readable but phone approval is blocked. Only a successful retry of the same canonical batch clears a failed projection receipt. With no vendor export ID, a failed v2 page requires prior evidence for that page and renewed coverage of its known keys at equal or newer times. An unrelated shorter page is insufficient. Where recovery cannot be proven, keep the gate closed for manual investigation.
 
+A row without a trustworthy member ID cannot be released by substituting another row at the same page position. It requires manual reconciliation. Recognizable opt-outs and deaths remain binding even when a member export arrives through the claims or metadata resource.
+
 **Release procedure (Colleen):** when consent scope is uncertain, pause outreach tenant-wide rather than guess. Request Corvana replay of the affected page and verify its source timing. Reconcile expected and received rows, unique IDs, duplicates, rejects and golden counts. Compare per-member consent and death changes in restricted storage only. Require zero unresolved discrepancies, no forbidden precontact approvals and unchanged versions on repeat replay. Keep PHI out of logs, URLs and public artifacts.
 
 The service enforces phone gates and hard stops; operators pause other channels and collect the evidence. If replay is impossible, require recorded joint approval from **Colleen and Mateo** for controlled manual reconciliation before releasing the hold. There is no bypass API or automated sign-off. Approval never lifts a hard stop.
@@ -127,7 +133,7 @@ The connection pool is capped at 16 per app instance. An empty database binds to
 
 **Upgrade constraint:** drain old writers before applying migrations and run only one compatible writer version. Never roll back to a pre-010 or otherwise incompatible writer after retaining channel restrictions: it cannot interpret those facts safely. The version fallback covers missing or stale **read cards**, not mixed-version evidence processing. Roll forward or rebuild and revalidate from all evidence before resuming writes.
 
-`dotnet test .\Highland.slnx -c Release` runs domain and HTTP integration tests against disposable PostgreSQL 17, not Railway. No vendor or hosted credentials are needed. At [72db5db](https://github.com/choubeyamal23/highland-bluff-ingestion/commit/72db5db3103665c419cb195d026b6d1a7dd6a60d), all 107 passed. For focused migration checks append `--filter "FullyQualifiedName~CorvanaTests|FullyQualifiedName~Cutover_"`.
+`dotnet test .\Highland.slnx -c Release` runs domain and HTTP integration tests against disposable PostgreSQL 17, not Railway. No vendor or hosted credentials are needed. The full Release suite passed **112/112** at [2a6f337](https://github.com/choubeyamal23/highland-bluff-ingestion/commit/2a6f33735262a67b3fe2619a7540a303c0959f74). After the final safety fixes at [1c539c8](https://github.com/choubeyamal23/highland-bluff-ingestion/commit/1c539c853a509662a3093688c9cb3b0b6cece97c), **5/5 focused checks** passed: unidentified rows, both misrouted resources, verified page recovery and demo replay. The full suite was not rerun at that revision.
 
 **Identity invariant:** every adapter must pass source IDs, including claim keys, through `Canonical.Id` before hashing or matching. [The v1 overlap test](tests/IngestionTests.cs) imports raw paged JSON without demographic match keys: 50 golden records stay 50 after a padded/mixed-case update and claim, then become 52 for two genuine additions. Exact page and full replays preserve versions. New formats should map to the same canonical facts; this implementation assumes no unreleased schema.
 
