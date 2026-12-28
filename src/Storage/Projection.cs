@@ -51,6 +51,14 @@ public sealed class Projection(Policy policy)
     private static async Task SaveAsync(TenantSession session, string[] retired,
         (MemberState Member, string Hash)[] changed, CancellationToken ct)
     {
+        // Follow aliases across merges/splits before retired golden IDs cascade-delete old cases.
+        var prior = await session.QueryAsync("""
+            SELECT a.source_id, r.reason, r.opened_at
+            FROM reviews r JOIN aliases a USING (tenant, measure_year, member_id)
+            WHERE r.tenant = @tenant AND r.measure_year = @year AND a.source_id = ANY(@ids)
+            """, r => (Alias: r.GetString(0), Reason: r.GetString(1), Opened: r.GetFieldValue<DateTimeOffset>(2)),
+            ct, ("ids", changed.SelectMany(p => p.Member.Aliases).ToArray()));
+        var byAlias = prior.ToLookup(r => r.Alias);
         await session.ExecuteAsync("""
             DELETE FROM members WHERE tenant = @tenant AND measure_year = @year AND member_id = ANY(@retired);
             DELETE FROM aliases WHERE tenant = @tenant AND measure_year = @year AND member_id = ANY(@changed);
@@ -70,6 +78,8 @@ public sealed class Projection(Policy policy)
             enrollment = p.Member.Enrollment?.ToString(),
             holds = p.Member.Holds,
             reviews = p.Member.ReviewReasons,
+            opened = p.Member.Aliases.SelectMany(a => byAlias[a]).GroupBy(r => r.Reason)
+                .ToDictionary(g => g.Key, g => g.Min(r => r.Opened)),
             first_key = p.Member.FirstName?.ToUpperInvariant(),
             last_key = p.Member.LastName?.ToUpperInvariant(),
             phone_key = Canonical.Phone(p.Member.Phone)
@@ -174,10 +184,13 @@ public sealed class Projection(Policy policy)
         WHERE r.tenant = @tenant AND r.measure_year = @year AND r.tenant = m.tenant
             AND r.measure_year = m.measure_year AND r.member_id = m.member_id
             AND m.version_id = ANY(@versions) AND NOT (r.reason = ANY(m.holds || m.reviews));
-        INSERT INTO reviews (tenant, measure_year, member_id, reason, safety)
-        SELECT tenant, measure_year, member_id, code, code = ANY(holds) OR code = 'consent_review'
-        FROM members CROSS JOIN LATERAL unnest(holds || reviews) AS reason(code)
+        INSERT INTO reviews AS active (tenant, measure_year, member_id, reason, safety, opened_at)
+        SELECT tenant, measure_year, member_id, code, code = ANY(holds) OR code = 'consent_review',
+            coalesce((x.opened->>code)::timestamptz, now())
+        FROM members JOIN jsonb_to_recordset(@records::jsonb) AS x(id text, opened jsonb) ON member_id = x.id
+        CROSS JOIN LATERAL unnest(holds || reviews) AS reason(code)
         WHERE tenant = @tenant AND measure_year = @year AND version_id = ANY(@versions)
-        ON CONFLICT (tenant, measure_year, member_id, reason) DO NOTHING;
+        ON CONFLICT (tenant, measure_year, member_id, reason)
+            DO UPDATE SET opened_at = least(active.opened_at, EXCLUDED.opened_at);
         """;
 }

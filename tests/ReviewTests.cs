@@ -89,6 +89,26 @@ public sealed partial class ServiceTests
     }
 
     [Fact]
+    public async Task Overdue_review_keeps_the_earliest_clock_when_an_earlier_golden_id_joins()
+    {
+        await using var app = await pg.CreateAsync();
+        await app.AuthorizeAsync();
+        var pending = Original with { MemberId = "TEST-B", Consent = Consent.Unknown };
+        await SeedAsync(app, pending);
+        await using var age = app.Source.CreateCommand("""
+            UPDATE reviews SET opened_at = now() - interval '14 days' WHERE tenant = @tenant RETURNING opened_at
+            """);
+        age.Parameters.AddWithValue("tenant", Access.Tenant);
+        var opened = (DateTime)(await age.ExecuteScalarAsync())!;
+        await SeedAsync(app, pending with { MemberId = "TEST-A" });
+        var row = (await PostAsync(app.Client, "/admin/reviews", new { })).GetProperty("items")[0];
+        Assert.Equal("TEST-A", Id(row));
+        Assert.Equal(opened, row.GetProperty("opened_at").GetDateTimeOffset().UtcDateTime);
+        Assert.True(row.GetProperty("overdue").GetBoolean());
+        Assert.Equal("practice_lead", row.GetProperty("escalate_to").GetString());
+    }
+
+    [Fact]
     public async Task A_new_match_to_an_approved_revoked_pair_cannot_bypass_review()
     {
         await using var app = await pg.CreateAsync();
