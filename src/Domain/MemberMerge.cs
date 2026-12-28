@@ -116,7 +116,6 @@ public sealed class MemberMerge
 
         var holds = new SortedSet<string>(externalHolds, StringComparer.Ordinal);
         var reviews = new SortedSet<string>(StringComparer.Ordinal);
-        var manager = BaseManager(reviews);
         if (possibleMatches.Length > 0) holds.Add("ambiguous_identity");
         if (gaps.ClaimConflict) holds.Add("claim_conflict");
         if (gaps.UnmappedGap) reviews.Add("unmapped_gap");
@@ -141,9 +140,10 @@ public sealed class MemberMerge
             if (!approvals.Contains(basis))
                 holds.Add("safety_confirmation");
         }
+        // Preserve the serialized provenance order for unchanged records across upgrades.
         return new(aliases[0], aliases, FirstName, LastName,
             Sex, Field("birth_year", f => f.BirthYear), phone, Field("preferred_language", f => f.PreferredLanguage),
-            manager, Field("risk_tier", f => f.RiskTier), consent, enrollment,
+            BaseManager(reviews), Field("risk_tier", f => f.RiskTier), consent, enrollment,
             last?.Contact, wrongNumber, gaps, [.. holds], [.. reviews], possibleMatches, basis, new(sources));
     }
 }
